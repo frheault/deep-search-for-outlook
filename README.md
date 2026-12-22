@@ -4,8 +4,8 @@
 [![Chrome Web Store Version](https://img.shields.io/chrome-web-store/v/hlkchodfdpagbngfloldplecdpbkepii)](https://chromewebstore.google.com/detail/deep-search-for-outlook/hlkchodfdpagbngfloldplecdpbkepii)
 [![Available in Microsoft Edge Add-ons](https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?logo=microsoft-edge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/deep-search-for-outlook/kobgnfaabopjjfbbliddkikpenfcbami)
 [![Available in Firefox Add-ons](https://img.shields.io/badge/Firefox%20Add--ons-Install-FF7139?logo=firefox-browser&logoColor=white)](https://addons.mozilla.org/en-CA/firefox/addon/deep-search-for-outlook/)
-[![CI](https://github.com/frheault/deep-search-for-ms365/actions/workflows/ci.yml/badge.svg)](https://github.com/frheault/deep-search-for-ms365/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/github/license/frheault/deep-search-for-ms365)](LICENSE)
+[![CI](https://github.com/frheault/deep-search-for-outlook/actions/workflows/ci.yml/badge.svg)](https://github.com/frheault/deep-search-for-outlook/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/frheault/deep-search-for-outlook)](LICENSE)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue)
 [![Privacy: 100% Local](https://img.shields.io/badge/Privacy-100%25%20Local-brightgreen)](docs/PRIVACY.md)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-%E2%98%95-FFDD00?logoColor=black)](https://buymeacoffee.com/frheault)
@@ -43,7 +43,7 @@ Outlook search requires exact prefixes, prioritizes "Top results" over date orde
 ## Local installation
 
 1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
-2. Click **Load unpacked** and select the `extension` folder (or the unzipped `dist/deep-search-for-ms365-<version>.zip`). For Firefox, load the `-firefox.zip` package via `about:debugging` → **Load Temporary Add-on**.
+2. Click **Load unpacked** and select the `extension` folder (or the unzipped `dist/deep-search-for-outlook-<version>.zip`). For Firefox, load the `-firefox.zip` package via `about:debugging` → **Load Temporary Add-on**.
 3. Open Outlook on the web, pin the extension icon, click it to open the search popup, and run a search.
 
 See [docs/USAGE.md](docs/USAGE.md) and [docs/PRIVACY.md](docs/PRIVACY.md).
@@ -61,7 +61,7 @@ npm run test:e2e            # end-to-end tests against mock Outlook (about 6-8 m
 npm run test:dock           # bottom panel, cancel, Stop and frame-fallback tests
 npm run test:places         # body or attachment: where each word is, and what is left out
 npm run test:all            # all five
-npm run build               # release: dist/deep-search-for-ms365-<version>.zip and -firefox.zip
+npm run build               # release: dist/deep-search-for-outlook-<version>.zip and -firefox.zip
 npm run build:debug         # testing only: adds the debug logger, writes dist/unpacked/chrome-debug
 ```
 

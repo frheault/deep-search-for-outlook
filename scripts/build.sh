@@ -75,7 +75,7 @@ build_chrome() {
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' RETURN
   stage "$TMP"
-  local OUT="dist/deep-search-for-ms365-$VERSION$SUFFIX.zip"
+  local OUT="dist/deep-search-for-outlook-$VERSION$SUFFIX.zip"
   rm -f "$OUT"
   pack "$TMP" "$OUT"
   echo "Built $OUT"
@@ -94,7 +94,7 @@ build_firefox() {
     m.background = { scripts: ["dict.js", "shared.js", "linguistics.js", "outlook-parse.js", "query.js", "score.js", "cache.js"].concat(fs.existsSync(p.replace("manifest.json", "debug.js")) ? ["debug.js"] : [], ["background.js"]) };
     m.browser_specific_settings = {
       gecko: {
-        id: "deep-search-for-ms365@local.extension",
+        id: "deep-search-for-ms365@local.extension", // never change: Firefox knows the add-on, and updates it, by this ID
         strict_min_version: "140.0",
         // Required by addons.mozilla.org for new add-ons: nothing is collected (sent off the device).
         data_collection_permissions: { required: ["none"] }
@@ -105,7 +105,7 @@ build_firefox() {
     };
     fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
   ' "$TMP/manifest.json"
-  local OUT="dist/deep-search-for-ms365-$VERSION$SUFFIX-firefox.zip"
+  local OUT="dist/deep-search-for-outlook-$VERSION$SUFFIX-firefox.zip"
   rm -f "$OUT"
   pack "$TMP" "$OUT"
   echo "Built $OUT"

@@ -8,8 +8,8 @@ VERSION=$(node -p "require('./package.json').version")
 bash scripts/build.sh all >/dev/null
 OUT="dist/store-submission-$VERSION"
 rm -rf "$OUT" "$OUT.zip" && mkdir -p "$OUT/packages" "$OUT/listing" "$OUT/assets/screenshots" "$OUT/assets/promo"
-cp "dist/deep-search-for-ms365-$VERSION.zip" "dist/deep-search-for-ms365-$VERSION-firefox.zip" "$OUT/packages/"
-git archive --format=zip -o "$OUT/packages/deep-search-for-ms365-$VERSION-source.zip" HEAD
+cp "dist/deep-search-for-outlook-$VERSION.zip" "dist/deep-search-for-outlook-$VERSION-firefox.zip" "$OUT/packages/"
+git archive --format=zip -o "$OUT/packages/deep-search-for-outlook-$VERSION-source.zip" HEAD
 cp docs/PRIVACY.md "$OUT/listing/PRIVACY.md"
 cp extension/icons/icon128.png "$OUT/assets/icon128.png"
 cp docs/screenshots/*.png "$OUT/assets/screenshots/"

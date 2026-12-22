@@ -29,6 +29,6 @@ When you run a search, the extension enters your query into Outlook on the web i
 
 ## Contact & Issues
 
-For questions, privacy requests, or bug reports, open an issue on GitHub: [github.com/frheault/deep-search-for-ms365/issues](https://github.com/frheault/deep-search-for-ms365/issues).
+For questions, privacy requests, or bug reports, open an issue on GitHub: [github.com/frheault/deep-search-for-outlook/issues](https://github.com/frheault/deep-search-for-outlook/issues).
 
 Not affiliated with or endorsed by Microsoft. Outlook and Microsoft 365 are trademarks of Microsoft Corporation.
