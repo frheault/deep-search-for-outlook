@@ -83,6 +83,12 @@
     return b64url(sig).slice(0, 12);
   }
 
+  // Tells accounts apart without keeping the address itself.
+  async function addressHash(address) {
+    const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("account|" + String(address).trim().toLowerCase()));
+    return b64url(sum).slice(0, 16);
+  }
+
   // The mailbox a tab shows: personal, or a shared mailbox opened by address.
   function mailboxId(url) {
     try {
@@ -90,6 +96,13 @@
       const m = u.pathname.match(/\/mail\/([^/@]+@[^/]+)\//);
       return u.host.replace(/^outlook\.(office365|cloud)\./, "outlook.office.") + (m ? "/" + decodeURIComponent(m[1]).toLowerCase() : "/me");
     } catch (e) { return "unknown"; }
+  }
+
+  // A step's key. One with a relative date (received:today) is another search on another day: the day it
+  // was started (pass.day), even if it ends after midnight.
+  function passKey(mailbox, pass) {
+    const day = root.DeepSearch.relativeDay(pass.kql) && (pass.day || root.DeepSearch.relativeDay(pass.kql));
+    return h("pass|" + mailbox + "|" + pass.kql + (day ? "|" + day : ""));
   }
 
   async function getMany(area, keys) { return keys.length ? chrome.storage[area].get(keys) : {}; }
@@ -136,7 +149,7 @@
   // opts.hide(pass): passes whose remembered emails aren't shown this time (a step left as a suggestion).
   async function prepare(mailbox, passes, opts) {
     const hide = (opts && opts.hide) || (() => false);
-    const ixKeys = await Promise.all(passes.map((p) => h("pass|" + mailbox + "|" + p.kql)));
+    const ixKeys = await Promise.all(passes.map((p) => passKey(mailbox, p)));
     const entries = await getMany("local", ixKeys.map((k) => IX + k));
     const out = [];
     const seenHk = new Map(); // hk -> { pass, at }
@@ -169,7 +182,7 @@
   async function recordPass(mailbox, pass, keys, complete, newest, mergeHks, steppedAt) {
     const hks = (await Promise.all(keys.map((k) => h(k)))).concat(mergeHks || []);
     const now = Date.now();
-    const ixKey = IX + (await h("pass|" + mailbox + "|" + pass.kql));
+    const ixKey = IX + (await passKey(mailbox, pass));
     const put = { [ixKey]: { k: Array.from(new Set(hks)).slice(0, MAX_IDS), n: newest || null, c: !!complete && hks.length <= MAX_IDS, t: now, s: steppedAt || now } };
     await chrome.storage.local.set(put);
   }
@@ -321,7 +334,7 @@
     return run;
   };
 
-  root.DSCache = { h, mailboxId, prepare, recordPass: serial(recordPass), rememberRows: serial(rememberRows),
+  root.DSCache = { h, addressHash, mailboxId, prepare, recordPass: serial(recordPass), rememberRows: serial(rememberRows),
     prune: serial(prune), clear: serial(clear), stats, getHistory, recordHistory: serial(recordHistory), getSaved,
     toggleSaved: serial(toggleSaved), shrinkRows: serial(shrinkRows) };
 })(typeof self !== "undefined" ? self : globalThis);

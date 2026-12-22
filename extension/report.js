@@ -7,7 +7,7 @@
   const el = DSShared.el;
   const fold = DSShared.norm;
   const OUTLOOK_ORIGIN_RE = DSShared.OUTLOOK_ORIGIN_RE;
-  const { PHASE, subjectSortKey, sameName } = DSReportRender;
+  const { PHASE, subjectSortKey } = DSReportRender;
   const DOCK_ORIGIN = (() => {
     try {
       const po = new URLSearchParams(location.search).get("po");
@@ -151,29 +151,11 @@
   const lacks = (r, k) => r[k] === false;
   // From/To in the search. A plain-word retry drops them, so the sender of those emails is checked
   // here (it is in every row). To isn't shown in Outlook's list, so it can't be checked.
+  let pfRaw = null, pfCache = null;
   function personFilters() {
     const raw = String((job && job.raw) || "");
-    const out = { from: [], notFrom: [], to: [] };
-    // Ignore when top-level OR is present (outside quotes) so OR branches aren't treated as mandatory.
-    if (/\bOR\b|\|\|/.test(raw.replace(/"[^"]*"/g, ""))) return out;
-    const re = /(^|[\s(])([-+]?)(from|to)\s*:\s*("([^"]*)"|[^\s()]+)/gi;
-    let m;
-    while ((m = re.exec(raw))) {
-      const v = fold(m[5] != null ? m[5] : m[4]).trim();
-      if (!v) continue;
-      if (m[3].toLowerCase() === "to") { if (m[2] !== "-") out.to.push(v); }
-      else (m[2] === "-" ? out.notFrom : out.from).push(v);
-    }
-    return out;
-  }
-  // true: the row's sender doesn't match the From filter. An address can't be checked against a name.
-  function notFromWanted(r, pf) {
-    const who = fold(r.from);
-    if (!who) return false;
-    const names = (list) => list.filter((v) => !v.includes("@"));
-    if (names(pf.notFrom).some((v) => who.includes(v))) return true;
-    const want = names(pf.from);
-    return want.length > 0 && want.length === pf.from.length && !want.some((v) => who.includes(v));
+    if (raw !== pfRaw) { pfRaw = raw; pfCache = DeepSearch.personFilters(raw); }
+    return pfCache;
   }
   // "Did you mean": a word that appears as typed in the results is a real word here (a name, a project),
   // so the suggestion is dropped and no longer counted.
@@ -248,8 +230,8 @@
     // Has attachment / Unread / etc. doesn't make the plain-word mismatch counter jump.
     const showMismatch = $("showMismatch").checked;
     const pf = personFilters();
-    const badFrom = (r) => r.fallback && notFromWanted(r, pf);
-    const mismatch = list.filter((r) => r.fallback && (qf.some((k) => lacks(r, k)) || notFromWanted(r, pf)));
+    const badFrom = (r) => r.fallback && pf.mismatch(r.from);
+    const mismatch = list.filter((r) => r.fallback && (qf.some((k) => lacks(r, k)) || badFrom(r)));
     if (mismatch.length !== lastMismatch) { lastMismatch = mismatch.length; renderMessages(); }
     const why = qf.filter((k) => mismatch.some((r) => lacks(r, k))).map((k) => FLAG_NAME[k]);
     if (mismatch.some(badFrom)) why.push(pf.from.length ? "not from " + pf.from.join(" or ") : "from " + pf.notFrom.join(" or "));
@@ -992,7 +974,7 @@
     if (!lastExportList.length) { toast("No visible rows to export."); return; }
     const lines = [["Score", "Hits", "Date", "From", "Subject", "Preview", "Matched", "Found by", "New", "Unread", "Attachment", "Flagged", "Important"].map(cell).join(",")];
     lastExportList.forEach((r) => lines.push([
-      r.score, r.occ || 0, r.ts ? new Date(r.ts).toISOString().slice(0, 16).replace("T", " ") : r.date, r.from, r.subject, r.preview,
+      r.score, r.occ || 0, r.ts ? DSReportRender.localStamp(r.ts) : r.date, r.from, r.subject, r.preview,
       r.hits.filter((h) => h.kind).map((h) => h.term + " (" + DeepScore.KIND_LABEL[h.kind] + ")").join("; "),
       (r.cached && !r.confirmed ? "Earlier search (not confirmed)" : r.fallback ? "Plain words (filters not applied)" : ((job.passes || [])[r.pass] || {}).label || ""),
       r.isNew ? "yes" : "",

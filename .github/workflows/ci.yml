@@ -16,6 +16,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Syntax check
         run: for f in extension/*.js; do node --check "$f"; done
+      - name: Lint
+        run: npm run lint
       - name: Unit tests
         run: npm test
       - name: Smoke e2e tests (headless Chromium)

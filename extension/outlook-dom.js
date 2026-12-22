@@ -174,7 +174,7 @@
   function findRows() {
     for (const sel of ROW_SELECTORS) {
       const rows = Array.from(document.querySelectorAll(sel)).filter((r) => !r.closest("#" + HOST_ID));
-      if (rows.length) return rows;
+      if (rows.length) { noteGrouping(rows); return rows; }
     }
     return [];
   }
@@ -190,8 +190,44 @@
     }
     return "h" + (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
   }
+  // The email's own date and time, from the tooltip of its date ("mar. 2025-03-04 10:12"), or null.
+  function rowDate(r) {
+    for (const el of r.querySelectorAll("[title]")) {
+      const text = el.getAttribute("title"), ts = self.DeepSearch.parseOutlookDate(text, Date.now(), navigator.language);
+      if (ts) return { ts, text };
+    }
+    return null;
+  }
+  // Outlook gives a row the ID of its conversation. With "Do not group messages", several rows can have the
+  // same one, so a row is then known by that ID and its date. (Outlook's own row IDs change at every search.)
+  // An email already known by the plain ID keeps it, so it isn't counted twice.
+  // A list is ungrouped when one conversation comes up with two dates while scrolling through it. Not when
+  // any of its rows is marked collapsed or expanded: then they are the messages of an open conversation.
+  let ungrouped = false;
+  const plainKeys = new Map(); // conversation ID -> date of the row known by it
+  const listSeen = { at: -1, grouped: false, dates: new Map() }; // the list of the current search
+  function noteGrouping(rows) {
+    if (listSeen.at !== lastSubmitAt) { listSeen.at = lastSubmitAt; listSeen.grouped = false; listSeen.dates.clear(); }
+    const marked = (r) => /(?:^|\s)(?:collapsed|expanded|r[ée]duite?|d[ée]velopp[ée]e?)(?=[\s,.;:]|$)/i
+      .test(((r.getAttribute("aria-label") || "").match(STATE_WORDS_RE) || [""])[0]);
+    if (rows.some((r) => r.hasAttribute("data-convid") && marked(r))) { listSeen.grouped = true; ungrouped = false; }
+    if (listSeen.grouped || ungrouped) return;
+    for (const r of rows) {
+      const id = r.getAttribute("data-convid"), d = id && rowDate(r);
+      if (!d) continue;
+      const was = listSeen.dates.get(id);
+      if (was && was !== d.ts) { ungrouped = true; dlog("list.ungrouped", {}); return; }
+      listSeen.dates.set(id, d.ts);
+    }
+  }
   function rowKey(r) {
-    return self.DSShared.clipKey(r.getAttribute("data-convid") || r.getAttribute("data-item-id") ||
+    const conv = r.getAttribute("data-convid");
+    if (conv && (ungrouped || !plainKeys.has(conv))) {
+      const d = rowDate(r), at = d ? d.ts : 0;
+      if (!ungrouped) plainKeys.set(conv, at);
+      else if (at && plainKeys.get(conv) !== at) return self.DSShared.clipKey(conv + "|" + at);
+    }
+    return self.DSShared.clipKey(conv || r.getAttribute("data-item-id") ||
       (r.id && !/^\d+$/.test(r.id) ? "id:" + r.id : null) ||
       hashText((r.getAttribute("aria-label") || "") + "|" + (r.innerText || r.textContent || "")));
   }
@@ -233,9 +269,17 @@
     }
     return "";
   }
+  // Outlook's row label is "<states> <sender> <subject> <date> <preview>": "Unread Has attachments Pinned Marie…".
+  // Only the part before the sender says what the email is; the rest is the email's own words
+  // ("à but non lucratif", "your payment was flagged").
+  const STATE_WORDS_RE = /^(?:(?:selected|s[ée]lectionn[ée]e?|unread|read|collapsed|expanded|important|high importance|low importance|has attachments?|flagged|pinned|replied|forwarded|draft|external|mentioned|non lue?s?|lue?s?|r[ée]duite?|d[ée]velopp[ée]e?|importance haute|haute importance|(?:a|comporte|contient|avec) (?:des |une )?pi[eè]ces? jointes?|(?:avec |marqu[ée]e? d.)?(?:un )?indicateur|[ée]pingl[ée]e?|r[ée]pondue?|r[ée]union(?: accept[ée]e| refus[ée]e| provisoire)?|meeting(?: accepted| declined| tentative)?|transf[ée]r[ée]e?|brouillon|externe)(?=[\s,.;:]|$)[\s,.;:]*)+/i;
+  function rowStates(aria, from) {
+    const at = from ? aria.indexOf(from) : -1;
+    return at >= 0 ? aria.slice(0, at) : (aria.match(STATE_WORDS_RE) || [""])[0];
+  }
   const ATTACH_LABEL = /\b(has|with|contains?) attachments?\b|\b(a|comporte|contient|avec) (des |une )?pi[eè]ces? jointes?\b/i;
-  function hasAttachment(r, aria) {
-    if (ATTACH_LABEL.test(aria)) return true;
+  function hasAttachment(r, states) {
+    if (ATTACH_LABEL.test(states)) return true;
     return !!r.querySelector('[data-icon-name*="Attach" i], [aria-label*="attachment" i]:not([role=option]), [aria-label*="pièce jointe" i], [aria-label*="pièces jointes" i]');
   }
   function extractRow(r) {
@@ -248,26 +292,22 @@
     const av = r.querySelector('.fui-Avatar__initials, [id$="__initials"]');
     const rest = self.DeepSearch.cleanRowLines(restRaw, av && av.textContent);
     const from = rest[0] || "";
+    const states = rowStates(aria, from);
     const subject = rest[1] || "";
     const tail = rest.slice(2);
     const folder = extractFolder(r, tail);
     const previewCandidates = folder ? tail.filter((x) => x !== folder) : tail;
     const preview = previewCandidates.sort((a, b) => b.length - a.length)[0] || "";
-    const parse = (x) => self.DeepSearch.parseOutlookDate(x, Date.now(), navigator.language);
-    let ts = null, fullDate = "";
-    for (const el of r.querySelectorAll("[title]")) {
-      const v = parse(el.getAttribute("title"));
-      if (v) { ts = v; fullDate = el.getAttribute("title"); break; }
-    }
-    if (!ts && date) ts = parse(date);
+    const tip = rowDate(r), fullDate = tip ? tip.text : "";
+    const ts = tip ? tip.ts : date ? self.DeepSearch.parseOutlookDate(date, Date.now(), navigator.language) : null;
     const impEl = r.querySelector('[aria-label*="mportance" i], [title*="mportance" i]');
     const impText = impEl ? (impEl.getAttribute("aria-label") || "") + " " + (impEl.getAttribute("title") || "") : "";
     return {
       key: rowKey(r), from, subject, preview, folder, date: date || fullDate, ts,
       text: (lines.join(" · ") || aria).slice(0, 1200),
-      unread: /\bunread\b|\bnon lu/i.test(aria),
-      attachment: hasAttachment(r, aria),
-      flagged: /\bflagged\b|\bindicateur\b/i.test(aria),
+      unread: /\bunread\b|\bnon lue?s?(?!\p{L})/iu.test(states),
+      attachment: hasAttachment(r, states),
+      flagged: /\bflagged\b|\bindicateur\b/i.test(states),
       important: /(high|haute|[ée]lev[ée]e)\s+importance|importance\s*[:\-]?\s*(high|haute|[ée]lev[ée]e)/i.test(impText)
     };
   }
@@ -279,6 +319,13 @@
     const label = btn ? (btn.getAttribute("aria-label") || btn.getAttribute("title") || "") : "";
     const m = label.match(/(?:account manager for\s+|gestionnaire de compte (?:de\s+|pour\s+|d['’])|compte (?:de\s+|d['’])|(?:for|pour)\s+)(.+)$/i);
     return m ? ok(m[1]) : "";
+  }
+  // The signed-in account's email address, from the folder pane's mailbox (Outlook names it by its address).
+  // "" when the folder pane is hidden. Used only to tell accounts apart: the background keeps a hash of it.
+  function myAddress() {
+    const el = document.querySelector('[id^="primaryMailboxRoot"]');
+    const m = el && [el.getAttribute("title"), el.getAttribute("data-folder-name"), el.textContent].join(" ").match(/[^\s<>()"',;:]+@[^\s<>()"',;:]+\.[^\s<>()"',;:]+/);
+    return m ? m[0].toLowerCase() : "";
   }
   function outlookShade() {
     for (const sel of ["#MainModule", "#appContainer", "#app", "body"]) {
@@ -322,10 +369,13 @@
     const el = scope.querySelector('[role="progressbar"], [aria-busy="true"]');
     return !!(el && el.offsetParent !== null && !el.closest("#" + HOST_ID) && !el.closest("#" + DOCK_ID));
   }
+  // While it searches, Outlook shows "Searching..." in the same place as its "no results" message.
+  const SEARCHING_RE = /^\s*(searching|recherche en cours)\s*(\.{3}|…)?\s*$/im;
   function noResultsShown() {
     const emptyEl = document.querySelector("#MailList #EmptyState_MainMessage");
-    if (emptyEl && emptyEl.offsetParent !== null && !findRows().length) return true;
     const text = listAreaText();
+    if (!findRows().length && (SEARCHING_RE.test(text) || (emptyEl && SEARCHING_RE.test(emptyEl.textContent)))) return false;
+    if (emptyEl && emptyEl.offsetParent !== null && !findRows().length) return true;
     if (self.DeepSearch.outlookCorrection(text)) return true;
     if (findRows().length) return false;
     return /we didn.t find anything|no results|nothing found|aucun résultat|aucun élément ne correspond|nous n.avons rien trouvé|rien trouvé/i.test(text);
@@ -443,11 +493,14 @@
   }
   function findRowEl(key, row) {
     const rows = findRows();
-    let el = rows.find((r) => rowKey(r) === key);
+    // The same conversation can be listed several times when Outlook doesn't group: the date tells which.
+    const conv = String(key).split("|")[0], ts = row && row.ts;
+    let el = ts && rows.find((r) => r.getAttribute("data-convid") === conv && (rowDate(r) || {}).ts === ts);
+    if (!el) el = rows.find((r) => rowKey(r) === key && !(ungrouped && ts && (rowDate(r) || { ts }).ts !== ts));
     if (!el && row && row.subject) {
       el = rows.find((r) => {
         const x = extractRow(r);
-        return x.subject === row.subject && x.from === row.from;
+        return x.subject === row.subject && x.from === row.from && !(ungrouped && ts && x.ts && x.ts !== ts);
       });
     }
     return el;
@@ -534,7 +587,7 @@
   root.DSOutlookDom = {
     BTN_ID, MENU_ID, HOST_ID, DOCK_ID, BANNER_ID, DIM_ID,
     dlog, sleep, waitFor, findSearchInput, runInOutlook, injectedKqls,
-    findRows, rowKey, extractRow, myDisplayName, outlookShade, scrollParent,
+    findRows, rowKey, extractRow, myDisplayName, myAddress, outlookShade, scrollParent,
     inSearchMode, listAreaText, noResultsShown, waitWhileHidden, waitForResults,
     openRow,
     getRestoring: () => restoring,

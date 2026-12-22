@@ -6,7 +6,7 @@ Deep Search for Outlook runs locally in your browser. It has no backend server, 
 
 ## Data accessed
 
-When you run a search, the extension enters your query into Outlook on the web in your signed-in tab and reads the visible result list: sender, subject, date, preview snippet, folder label, and unread/flagged/importance/attachment indicators (plus your account display name from Outlook's account button to label "Me" in results). It does not open full email bodies, download attachments, or read passwords or auth tokens. The results panel is the extension's own page, shown inside your Outlook tab; it stays on your device like the rest.
+When you run a search, the extension enters your query into Outlook on the web in your signed-in tab and reads the visible result list: sender, subject, date, preview snippet, folder label, and unread/flagged/importance/attachment indicators (plus your account display name from Outlook's account button to label "Me" in results, and your account's email address from the folder pane, only to keep the results of two accounts apart: a shortened SHA-256 hash of it is kept in memory while the browser is open, and the address itself is never stored). It does not open full email bodies, download attachments, or read passwords or auth tokens. The results panel is the extension's own page, shown inside your Outlook tab; it stays on your device like the rest.
 
 ## Local storage and retention
 

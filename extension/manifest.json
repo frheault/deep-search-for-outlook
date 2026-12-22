@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Deep Search for Outlook",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Advanced, typo-tolerant search for Outlook on the web, with a ranked and highlighted results page.",
   "icons": {
     "16": "icons/icon16.png",

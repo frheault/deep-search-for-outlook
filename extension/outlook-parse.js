@@ -83,20 +83,9 @@
       if (ap && /p/i.test(ap)) hours += 12;
       return "";
     }).trim().replace(/[,\s]+$/, "").replace(/\s+[àa]$/i, "").trim();
+    // Calendar days, not 24-hour steps: a day is 23 or 25 hours long when the clocks change.
+    const daysAgo = (n) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
     const at = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), hours, mins).getTime();
-    if (!t) return hasTime ? at(today) : null;
-    if (/^(today|aujourd.hui)$/i.test(t)) return at(today);
-    if (/^(yesterday|hier)$/i.test(t)) return at(new Date(today.getTime() - 864e5));
-    // leading weekday
-    let weekday = -1;
-    t = t.replace(/^([a-zé]+)\.?,?\s*/i, (m, w) => {
-      for (let i = 0; i < 7; i++) if (new RegExp("^(" + DAYS_RE[i] + ")$", "i").test(w)) { weekday = i; return ""; }
-      return m;
-    }).trim();
-    if (!t && weekday >= 0) {
-      const back = (today.getDay() - weekday + 7) % 7;
-      return at(new Date(today.getTime() - back * 864e5));
-    }
     const fixYear = (y, m, d) => {
       if (y == null) {
         let dt = new Date(today.getFullYear(), m, d);
@@ -106,6 +95,22 @@
       y = Number(y); if (y < 100) y += 2000;
       return new Date(y, m, d);
     };
+    if (!t) return hasTime ? at(today) : null;
+    if (/^(today|aujourd.hui)$/i.test(t)) return at(today);
+    if (/^(yesterday|hier)$/i.test(t)) return at(daysAgo(1));
+    // "Mar 3" is a date in March, not a Tuesday ("mar." is also mardi): a month and day come first.
+    const md = t.match(/^([a-zéû]+)\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?$/i);
+    if (md && monthIndex(md[1]) >= 0) return at(fixYear(md[3], monthIndex(md[1]), +md[2]));
+    // leading weekday
+    let weekday = -1;
+    t = t.replace(/^([a-zé]+)\.?,?\s*/i, (m, w) => {
+      for (let i = 0; i < 7; i++) if (new RegExp("^(" + DAYS_RE[i] + ")$", "i").test(w)) { weekday = i; return ""; }
+      return m;
+    }).trim();
+    if (!t && weekday >= 0) {
+      const back = (today.getDay() - weekday + 7) % 7;
+      return at(daysAgo(back));
+    }
     let m;
     if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) return at(new Date(+m[1], +m[2] - 1, +m[3]));
     if ((m = t.match(/^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$/))) {

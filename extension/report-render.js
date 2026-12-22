@@ -172,7 +172,7 @@
   // ---- Card formatting & hits ----
   const nameKey = (s) => fold(s).replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").filter(Boolean).sort().join(" ");
   const sameName = (a, b) => !!a && !!b && nameKey(a) === nameKey(b);
-  const PASS_SHORT = { quoted: "Exact", exact: "As typed", unquoted: "Exact", forms: "Word forms", typos: "Typo", any: "Any word", slice: "Split by date" };
+  const PASS_SHORT = { quoted: "Exact", exact: "As typed", unquoted: "Exact", forms: "Word forms", typos: "Typo", any: "Any word", anyUnquoted: "Any word", slice: "Split by date" };
   function passLabel(p, r) {
     if (p.id === "typos" && r && Array.isArray(r.hits)) {
       const typoHit = r.hits.find((h) => (h.kind === "fuzzy" || h.kind === "fix") && h.matched);
@@ -189,6 +189,11 @@
     if (d.toDateString() === now.toDateString()) return DF_TIME.format(d);
     if (d.getFullYear() === now.getFullYear()) return DF_DAY.format(d);
     return DF_FULL.format(d);
+  }
+  // "2026-12-21 21:30" in local time, as shown on the page (for the CSV export).
+  function localStamp(ts) {
+    const d = new Date(ts), p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
   function rowLabel(r, isMe) {
     const when = r.ts ? new Date(r.ts).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : (r.date || "");
@@ -208,7 +213,7 @@
     const p = (job.passes || [])[r && r.pass];
     const where = r && r.attachment ? "In the email or its attachment" : "In the email";
     if (h.phrase) return where + ", not in the preview: every step searches \u201c" + h.term + "\u201d exactly, and found this email.";
-    if (p && p.id === "any") return where + ", not in the preview: \u201c" + p.label + "\u201d still requires your + words (or a form or likely typo of them).";
+    if (p && (p.id === "any" || p.id === "anyUnquoted")) return where + ", not in the preview: \u201c" + p.label + "\u201d still requires your + words (or a form or likely typo of them).";
     return where + ", not in the preview: the \u201c" + ((p && p.label) || "search") + "\u201d step only finds emails containing every word" +
       (h.inEmail === "forms" || h.inEmail === "slice" ? " (or a form of it)" : h.inEmail === "typos" ? " (or a form or likely typo of it)" : "") + ".";
   }
@@ -467,6 +472,6 @@
 
   root.DSReportRender = {
     PHASE, renderSteps, renderStepDots, renderChips,
-    subjectSortKey, foldThreads, renderCards, sameName
+    subjectSortKey, foldThreads, renderCards, sameName, localStamp
   };
 })(typeof self !== "undefined" ? self : globalThis);

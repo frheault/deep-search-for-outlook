@@ -37,6 +37,60 @@ async function test(name, fn) {
     await p.close();
   });
 
+  await test("Outlook rows: unread, flagged and attachment come from the row's states, not its words", async () => {
+    const p = await ctx.newPage();
+    const load = async () => {
+      await p.setContent("<body></body>");
+      await p.evaluate(() => { window.chrome = { runtime: { sendMessage() {} }, storage: {} }; });
+      for (const f of ["shared", "icons", "theme", "linguistics", "outlook-parse", "query", "outlook-dom"]) await p.addScriptTag({ path: path.join(extDir, f + ".js") });
+    };
+    await load();
+    const read = (label, lines) => p.evaluate(([label, lines]) => {
+      const row = window.DSShared.el("div", { role: "option", "aria-label": label }, lines.map((t) => window.DSShared.el("div", { text: t })));
+      document.body.replaceChildren(window.DSShared.el("div", { role: "listbox" }, [row]));
+      const r = window.DSOutlookDom.extractRow(row);
+      return [r.unread, r.flagged, r.attachment].map(Number).join("");
+    }, [label, lines]);
+    const L = ["Marie Tremblay", "Sujet", "10:42", "Bonjour"];
+    assert.strictEqual(await read("Marie Tremblay Organisme \u00e0 but non lucratif 10:42", ["Marie Tremblay", "Organisme \u00e0 but non lucratif", "10:42"]), "000");
+    assert.strictEqual(await read("Marie Tremblay Payment flagged, unread notice 10:42 with attachments, indicateur", L), "000");
+    assert.strictEqual(await read("Unread Collapsed Has attachments Flagged Marie Tremblay Sujet 10:42", L), "111");
+    assert.strictEqual(await read("Non lu R\u00e9duit Contient des pi\u00e8ces jointes Avec indicateur Marie Tremblay Sujet", L), "111");
+    assert.strictEqual(await read("Unread Flagged Someone Else unread", L), "110"); // sender written differently
+    assert.strictEqual(await read("Someone Else flagged unread", L), "000");
+    assert.strictEqual(await read("Selected Non lus Someone Else flagged", L), "100");
+    // Lists not grouped by conversation: several emails share a conversation ID and none is lost.
+    const keysOf = (rows) => p.evaluate((rows) => {
+      const el = window.DSShared.el;
+      document.body.replaceChildren(el("div", { role: "listbox" }, rows.map(([label, conv, date], i) =>
+        el("div", { role: "option", "aria-label": label, "data-convid": conv, id: "r" + Math.random() }, [el("span", { title: date, text: "x" + i })]))));
+      return window.DSOutlookDom.findRows().map(window.DSOutlookDom.rowKey);
+    }, rows);
+    const one = ["Marie Hi", "A", "2025-03-04 10:12"], two = ["Bob Re Hi", "A", "2025-03-05 09:00"], other = ["Eve Yo", "B", "2025-03-01 08:00"];
+    assert.deepStrictEqual(await keysOf([one, other]), ["A", "B"]);
+    // The messages of an open conversation, also once its header is scrolled away.
+    for (const label of ["Unread Has attachments Expanded Marie Hi", "Non lu Contient des pi\u00e8ces jointes D\u00e9velopp\u00e9e Marie Hi"]) {
+      assert.deepStrictEqual(await keysOf([[label, "A", one[2]], two, one]), ["A", "A", "A"], label);
+    }
+    assert.deepStrictEqual(await keysOf([two, one]), ["A", "A"]);
+    // Another list (page loaded again), its two emails never on screen together.
+    await p.reload(); await load();
+    assert.deepStrictEqual(await keysOf([one, other]), ["A", "B"]);
+    const far = await keysOf([other, two]);
+    assert.ok(/^A\|\d+$/.test(far[1]), far.join(" "));
+    assert.deepStrictEqual(await keysOf([["Jane Doe Expanded access", "C", "2025-03-01 08:00"], two, one]), ["C|" + new Date(2025, 2, 1, 8).getTime(), far[1], "A"]);
+    // "Searching..." is not "no results", though Outlook shows both in the same place.
+    const empty = (msg) => p.evaluate((msg) => {
+      document.body.innerHTML = '<div id="MailList"><div>R\u00e9sultats</div><div id="EmptyState_MainMessage"></div></div>';
+      document.getElementById("EmptyState_MainMessage").textContent = msg;
+      return window.DSOutlookDom.noResultsShown();
+    }, msg);
+    assert.deepStrictEqual([await empty("Recherche en cours..."), await empty("Searching\u2026"), await empty("Aucun r\u00e9sultat"), await empty("We didn't find anything.")], [false, false, true, true]);
+    await p.evaluate(() => { const e = document.createElement("div"); e.id = "primaryMailboxRoot_1"; e.title = "Jane.Doe@Example.com"; document.body.append(e); });
+    assert.strictEqual(await p.evaluate(() => window.DSOutlookDom.myAddress()), "jane.doe@example.com");
+    await p.close();
+  });
+
   // Minimal chrome.* stub so popup.html / options.html / report.html initialize cleanly over file://.
   const manifestVersion = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8")).version;
   const chromeStub = (ver) => {

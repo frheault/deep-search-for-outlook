@@ -17,7 +17,7 @@
   const L = root.DSLinguistics || (typeof require !== "undefined" ? require("./linguistics.js") : null);
   const P = root.DSOutlookParse || (typeof require !== "undefined" ? require("./outlook-parse.js") : null);
   const { deaccent, clipKey, sanitizeOutlookHost } = SH;
-  const { STOPWORDS, wordForms, stem, lev, maxTypos, typoVariants, isCommonWord, differentWords, isKnownWord, suggest } = L;
+  const { STOPWORDS, wordForms, stem, lev, typoVariants, differentWords, suggest } = L;
 
   const DEFAULTS = {
     groupBy: "band",          // "band" | "year" | "folder" | "none" (persisted from results bar)
@@ -169,8 +169,26 @@
       .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
   }
 
+  // "from: marie" means from:marie. Outside quotes, a field name followed by spaces takes the word (or
+  // group) after them; with nothing usable after it (end, another field, an operator) it is dropped.
+  const LOOSE_FIELD_RE = new RegExp("(^|[\\s(+-])(" + FIELDS + "):\\s+(?:([-+])(?=\\S))?(?!\\s)", "gi");
+  const NO_VALUE_RE = /^(?:$|\)|(?:AND|OR|NOT)(?=\s|$))/;
+  const NEXT_FIELD_RE = new RegExp("^[+-]?(?:(?:" + FIELDS + "):|(?:received|sent)\\s*[<>])", "i");
+  function joinFieldSpaces(s) {
+    return s.split(/("[^"]*")/).map((part, i, all) => {
+      if (i % 2) return part;
+      const quoteNext = !!all[i + 1];
+      return (quoteNext ? part : part.replace(/\s+$/, " ")).replace(LOOSE_FIELD_RE, (m, pre, f, sign, at, str) => {
+        const rest = str.slice(at + m.length);
+        if (rest === "" ? !quoteNext : NO_VALUE_RE.test(rest) || NEXT_FIELD_RE.test(rest)) return pre.replace(/[+-]/, "") + (sign || "");
+        return pre + (sign && !/[+-]/.test(pre) ? sign : "") + f + ":";
+      });
+    }).join("");
+  }
+
   function lex(raw) {
     let s = cleanInput(raw);
+    for (let i = 0, was = ""; i < 5 && s !== was; i++) { was = s; s = joinFieldSpaces(s); } // "from: from: bob"
     // received:this month -> received:"this month"
     s = s.replace(/\b(received|sent):(this|last|next)\s+(week|month|year)\b/gi,
       (_m, f, a, b) => f + ':"' + a + " " + b + '"');
@@ -203,6 +221,7 @@
         let v = t.slice(i + 1);
         const quoted = v.startsWith('"');
         if (quoted) v = v.replace(/^"|"$/g, "");
+        if (/^[\s\p{P}^$`=+<>|~]*$/u.test(v)) continue; // from:"" or from:- searches nothing
         node = { type: "field", field: t.slice(0, i).toLowerCase(), value: v, quoted };
       } else if (t.startsWith('"')) {
         const v = t.replace(/^"|"$/g, "").trim();
@@ -534,10 +553,58 @@
       if (n.type === "or" || n.type === "implicit") return n.items.forEach((x) => walk(x, neg));
       if (n.type === "word" && !STOPWORDS.has(n.value.toLowerCase())) words.push(n.code ? n.parts.join(" ") : n.value);
       else if (n.type === "phrase") words.push('"' + n.value + '"');
-      else if (n.type === "field" && /^(subject|body|from|to|cc)$/.test(n.field)) words.push(n.quoted ? '"' + n.value + '"' : n.value);
+      else if (n.type === "field" && /^(subject|body|from|to|cc)$/.test(n.field)) words.push(n.quoted ? '"' + n.value + '"' : n.value.replace(/^\*+|\*+$/g, ""));
     })(parse(raw).tree, false);
     const seen = new Set();
-    return words.filter((w) => { const k = w.toLowerCase(); return seen.has(k) ? false : seen.add(k); }).join(" ").trim();
+    return words.filter(Boolean).filter((w) => { const k = w.toLowerCase(); return seen.has(k) ? false : seen.add(k); }).join(" ").trim();
+  }
+
+  // ---------- From / To of a search, checked on the results page ----------
+  // A plain-word retry drops these filters, so the sender of the emails it finds is checked here.
+  // Letters that don't split into a letter and an accent, as people type them: Łukasz, Bjørn.
+  const PLAIN = { "ł": "l", "ø": "o", "đ": "d", "ð": "d", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "þ": "th" };
+  const personNorm = (s) => SH.norm(s).replace(/[łøđðßæœıþ]/g, (c) => PLAIN[c]);
+  const TITLES = new Set(["dr", "dre", "pr", "prof", "mr", "mrs", "ms", "mme", "mlle"]);
+  const personValue = (n) => SH.norm(n.value).replace(/^\*+|\*+$/g, "").trim();
+  const nameWords = (v) => v.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // true / false: the sender matches this part of the search, or doesn't; null: it can't be told from the
+  // sender's name (other words and fields, addresses).
+  function senderVerdict(n, who) {
+    if (!n) return null;
+    if (n.type === "group") return senderVerdict(n.child, who);
+    if (n.type === "not") { const v = senderVerdict(n.child, who); return v == null ? null : !v; }
+    if (n.type === "or" || n.type === "implicit") {
+      const vs = n.items.map((x) => senderVerdict(x, who)), stop = n.type === "or";
+      return vs.includes(stop) ? stop : vs.includes(null) ? null : !stop;
+    }
+    if (n.type !== "field" || n.field !== "from") return null;
+    const v = personNorm(personValue(n)), all = nameWords(v), words = all.filter((w) => !TITLES.has(w));
+    // An address, a domain (usherbrooke.ca) or "me" isn't in the sender's name.
+    if (!words.length || /@|[^\s.]{2}\.[^\s.]{2}/.test(v) || v === "me") return null;
+    const names = nameWords(who);
+    if (words.every((w) => names.some((x) => x.startsWith(w)))) return true;
+    return words.every((w) => who.includes(w)) ? null : false; // inside a name ("ann" in Joanne): Outlook decides
+  }
+  // { from, notFrom, to }: the names, for messages; mismatch(sender): true when the sender is surely wrong.
+  function personFilters(raw) {
+    const { tree } = parse(raw);
+    const out = { from: [], notFrom: [], to: [] };
+    const add = (list, v) => { if (v && !list.includes(v)) list.push(v); };
+    const isFrom = (n) => n.type === "field" && n.field === "from";
+    (function walk(n, neg) {
+      if (!n) return;
+      if (n.type === "not") return walk(n.child, !neg);
+      if (n.type === "group") return walk(n.child, neg);
+      // from:*marie* AND from:*tremblay* is one name.
+      if (n.type === "implicit" && n.items.length > 1 && n.items.every((x) => isFrom(x) && /^\*.*\*$/.test(x.value))) {
+        return add(neg ? out.notFrom : out.from, n.items.map(personValue).join(" "));
+      }
+      if (n.items) return n.items.forEach((x) => walk(x, neg));
+      if (isFrom(n)) add(neg ? out.notFrom : out.from, personValue(n));
+      else if (n.type === "field" && n.field === "to" && !neg) add(out.to, personValue(n));
+    })(tree, false);
+    out.mismatch = (from) => { const who = personNorm(from).trim(); return !!who && senderVerdict(tree, who) === false; };
+    return out;
   }
 
   function explainText(explain) {
@@ -726,13 +793,18 @@
       if (unquoted !== passes[0].kql && !passes.some((p) => p.kql === unquoted)) {
         passes.splice(1, 0, { id: "unquoted", label: "Exact words", kql: unquoted });
       }
+      // The same for the step that lets optional words be missing: without it, adding an optional word
+      // would find fewer emails than leaving it out.
+      const any = passes.find((p) => p.id === "any" && !p.suggestOnly);
+      const anyLoose = any && stripWordQuotes(any.kql);
+      if (any && anyLoose !== any.kql) passes.push({ id: "anyUnquoted", label: any.label, kql: anyLoose });
     }
     // A step that is an earlier step with quotes added (github AND "bradipho" after github AND
     // bradipho) can only return emails that step already returned: skip it. Quoted words are still
     // scored as exact-only: the scorer reads them from what was typed, not from the step.
     for (let i = passes.length - 1; i > 0; i--) {
       const p = passes[i];
-      if (p.id === "any") continue;
+      if (p.id === "any" || p.id === "anyUnquoted") continue;
       if (passes.slice(0, i).some((e) => e.kql !== p.kql && stripWordQuotes(p.kql) === e.kql)) passes.splice(i, 1);
     }
     // If Outlook ignores the syntax and finds nothing, retry as plain words.
@@ -741,7 +813,7 @@
     const plain = plainQuery(raw);
     passes.forEach((p) => {
       const syntaxRe = p.id === "quoted" && hasUnquotedNext ? /[():<>]|\bNOT\b/ : /[():"<>]|\bNOT\b/;
-      if (plain && p.id !== "any" && syntaxRe.test(p.kql) && plain !== p.kql) p.fallback = plain;
+      if (plain && p.id !== "any" && p.id !== "anyUnquoted" && syntaxRe.test(p.kql) && plain !== p.kql) p.fallback = plain;
     });
 
     const years = Number(opts.history) || 0;
@@ -811,7 +883,7 @@
       const p = passes[i], last = groups[groups.length - 1];
       if (!p) return;
       if (p.id === "slice" && last && last.slice) last.ids.push(i);
-      else if (p.id === "unquoted" && last && !last.slice) last.ids.push(i);
+      else if ((p.id === "unquoted" || p.id === "anyUnquoted") && last && !last.slice) last.ids.push(i);
       else groups.push({ slice: p.id === "slice", ids: [i], label: p.label });
     });
     return groups;
@@ -849,9 +921,6 @@
   }
   function stripLead(tok, ch) {
     return tok.startsWith('"') ? tok : tok.replace(new RegExp("^\\" + ch + "+"), "");
-  }
-  function splitList(v) {
-    return String(v || "").split(/[,;]+/).map((w) => w.trim()).filter(Boolean);
   }
   // Quote-aware split on commas, semicolons, or AND (never splits inside "quoted phrases").
   function splitClauses(v) {
@@ -1086,11 +1155,16 @@
       s.includeSynonyms !== false ? String(s.synonyms || "") : "", Number(s.typos) || 0, s.relax !== false,
       Number(s.maxResults) || 0, !!s.checkAttachments, s.checkWords !== false]);
   }
+  // "today", "last week"...: what it means changes with the day, so the day is part of what identifies
+  // such a search (its results, and what is remembered of its steps). "" for any other search.
+  function relativeDay(text, now) {
+    return /\b(?:received|sent)\s*[:=<>]+\s*"?\s*[^\s\d":=<>]/i.test(String(text || "")) ? ymd(new Date(now == null ? Date.now() : now)) : "";
+  }
   function searchId(opts) {
     const o = opts || {};
     const normQ = String(o.raw || "").trim().replace(/\s+/g, " ").toLowerCase();
     // o.settings: the settings that change which emails a search finds or how many (see searchConfig).
-    const key = [normQ, o.history ? "1" : "0", o.folder || "all", o.fuzzy === false ? "0" : "1", o.mailbox || "", o.slice || "", o.settings || ""].join("|");
+    const key = [normQ, o.history ? "1" : "0", o.folder || "all", o.fuzzy === false ? "0" : "1", o.mailbox || "", o.slice || "", o.settings || "", relativeDay(normQ, o.now)].join("|");
     let h1 = 0x811c9dc5, h2 = 0x01000193;
     for (let i = 0; i < key.length; i++) {
       const c = key.charCodeAt(i);
@@ -1104,7 +1178,7 @@
     SLICE_UNITS, DEFAULTS, parse, buildQuery, badDates, parseSynonyms, explainText,
     formToQuery, buildPasses, cleanInput, makeVisibilityTest, wordFamilies,
     stripWordQuotes, dropExclusions, quickCheckFor, stepGroups, stepOf,
-    plainQuery, searchId, searchConfig, clipKey, sanitizeOutlookHost
+    plainQuery, personFilters, relativeDay, searchId, searchConfig, clipKey, sanitizeOutlookHost
   });
   root.DeepSearch = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

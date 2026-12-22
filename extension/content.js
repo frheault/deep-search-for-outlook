@@ -7,7 +7,7 @@
   const UI = self.DSOutlookUi;
   const {
     BTN_ID, dlog, sleep, waitFor, findSearchInput, runInOutlook, injectedKqls,
-    findRows, rowKey, extractRow, myDisplayName, scrollParent,
+    findRows, rowKey, extractRow, myDisplayName, myAddress, scrollParent,
     inSearchMode, listAreaText, noResultsShown, waitWhileHidden, waitForResults, openRow
   } = DOM;
   const { openPanel, closePanel, scheduleShadeSync, injectButtons, openDock, closeDock, setActiveFavicon, dimSoon, showBanner, hideBanner } = UI;
@@ -82,6 +82,53 @@
     return idle >= 2;
   }
 
+  // Scroll Outlook's current result list to its end, reading rows as they load. Used by every search step.
+  //   grab(): reads the rows on screen     count(): how many emails were found so far     tick(): after each scroll
+  //   stop(): ends early (optional)        shortList(): a list this short has no more pages to wait for (optional)
+  // Returns true when the end was reached (not on a stop, the limit, a cancel or the time limit).
+  async function scrollList(sc, { grab, count, full, stop, shortList, tick, cancelled, scaled, onHidden }) {
+    let deadline = Date.now() + 60000, idle = 0;
+    while (!full() && idle < 2 && Date.now() < deadline && !cancelled()) {
+      if (document.hidden) {
+        const h0 = Date.now();
+        await waitWhileHidden(cancelled, onHidden);
+        deadline += Date.now() - h0;
+        continue;
+      }
+      if (stop && stop()) return false;
+      const nBefore = count(), rowsBefore = findRows().length, heightBefore = sc.scrollHeight;
+      const grew = () => findRows().length > rowsBefore || sc.scrollHeight > heightBefore;
+      const bottom = () => sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+      sc.scrollTop += Math.max(200, sc.clientHeight * 0.85);
+      const atBottom = bottom();
+      const shortEnd = atBottom && !!shortList && shortList();
+      const waitEnd = Date.now() + scaled(atBottom ? (shortEnd ? 400 : 2000) : 350);
+      while (Date.now() < waitEnd && !document.hidden) {
+        await sleep(scaled(150));
+        grab();
+        if (atBottom && (count() > nBefore || grew())) break;
+      }
+      if (document.hidden) continue;
+      grab();
+      idle = count() === nBefore && atBottom && bottom() ? idle + 1 : 0;
+      if (idle === 1) {
+        if (shortEnd && shortList()) return true;
+        // A nudge up and down again makes Outlook load the next page when it missed the scroll.
+        sc.scrollTop -= 120;
+        await sleep(scaled(200));
+        sc.scrollTop = sc.scrollHeight;
+        const nudgeEnd = Date.now() + scaled(1500);
+        while (Date.now() < nudgeEnd && !document.hidden && !grew()) await sleep(scaled(150));
+        if (document.hidden) { idle = 0; continue; }
+        grab();
+        if (count() > nBefore || grew()) idle = 0;
+        else return true;
+      }
+      tick();
+    }
+    return idle >= 2;
+  }
+
   async function checkAttachments(jobId, attach, found, cancelled, scaled, onHidden, stopSearch, prog) {
     const fold = self.DSShared.norm;
     const rows = Array.from(found.values()).filter((r) => r.pass === 0 && r.attachment === true && !r.fallback);
@@ -128,7 +175,7 @@
       if (!w || typeof w.kql !== "string" || !w.kql) continue;
       const shows = self.DeepSearch.makeVisibilityTest([w.kql]);
       const visible = (r) => shows({ from: r.from, subject: r.subject, preview: r.preview });
-      const proven = (r) => !w.inOr && passes[r.pass] && (passes[r.pass].id !== "any" || w.must);
+      const proven = (r) => !w.inOr && passes[r.pass] && (!/^any/.test(passes[r.pass].id) || w.must);
       const need = rows.filter((r) => !visible(r) && !proven(r));
       if (need.length < 2) continue;
       await sleep(scaled(600));
@@ -276,7 +323,7 @@
       for (let n = 0; n < total && !quickDone && !full() && !cancelled(); n++) {
         const i = order[n];
         step = n;
-        if (passes[i].id === "any" && passes[i].suggestOnly && !anyWords && (found.size > 0 || passes.some((p, j) => j !== i && p.id !== "any" && (p.known || []).length))) {
+        if (passes[i].id === "any" && passes[i].suggestOnly && !anyWords && (found.size > 0 || passes.some((p, j) => j !== i && !/^any/.test(p.id) && (p.known || []).length))) {
           dlog("pass.suggested", { i, found: found.size });
           report(jobId, { passDone: { i, keys: [], scanned: 0, queriesRun: 0, complete: false, earlyStop: false, fallback: true, skipped: true, unneeded: true, suggested: true } });
           continue;
@@ -335,9 +382,6 @@
           flushEmpty(i, meta);
           continue;
         }
-        const usedFallback = false;
-        const queriesRun = 1;
-
         const batch = [];
         const passKeys = new Set();
         const known = new Set(pass.known || []);
@@ -352,7 +396,6 @@
           if (found.has(k) || full()) return;
           const row = extractRow(r);
           row.pass = i;
-          if (usedFallback) row.fallback = true;
           found.set(k, row);
           if (visible(row)) shownN++;
           batch.push(row);
@@ -375,75 +418,43 @@
         const first = findRows()[0];
         const scroller = first && !noResultsShown() && scrollParent(first);
         let complete = !scroller;
-        if (!findRows().length && !noResultsShown() && !usedFallback) complete = false;
+        if (!findRows().length && !noResultsShown()) complete = false;
         if (scroller) {
-          let deadline = Date.now() + 60000;
           const scrollT0 = Date.now();
-          let idleAtBottom = 0;
           let reqsSeen = DOM.getSearchReqTotal();
-          while (!full() && idleAtBottom < 2 && Date.now() < deadline && !cancelled()) {
-            if (document.hidden) {
-              const h0 = Date.now();
-              await waitWhileHidden(cancelled, onHidden);
-              deadline += Date.now() - h0;
-              if (cancelled()) return;
-              continue;
-            }
-            if (DOM.getSearchReqTotal() > reqsSeen) { dlog("pass.paged", { i, rows: passKeys.size }); reqsSeen = DOM.getSearchReqTotal(); }
-            if (reachedKnown()) { earlyStop = true; break; }
-            const dupLimit = !dupStopCustom && wr.unchanged ? Math.min(DUP_STOP, 20) : DUP_STOP;
-            if (n > 0 && sinceNew >= dupLimit) { dupStop = true; dlog("pass.dupStop", { i, sinceNew, dupLimit, unchanged: !!wr.unchanged, passRows: passKeys.size }); break; }
-            const nBefore = found.size;
-            const rowsBefore = findRows().length, heightBefore = scroller.scrollHeight;
-            scroller.scrollTop += Math.max(200, scroller.clientHeight * 0.85);
-            const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-            const shortEnd = atBottom && passKeys.size < SHORT_LIST;
-            const waitEnd = Date.now() + scaled(atBottom ? (shortEnd ? 400 : 2000) : 350);
-            while (Date.now() < waitEnd && !document.hidden) {
-              await sleep(scaled(150));
-              grab();
-              if (atBottom && (found.size > nBefore || findRows().length > rowsBefore || scroller.scrollHeight > heightBefore)) break;
-            }
-            if (document.hidden) continue;
-            grab();
-            const nowBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-            idleAtBottom = found.size === nBefore && atBottom && nowBottom ? idleAtBottom + 1 : 0;
-            if (idleAtBottom === 1) {
-              if (shortEnd && passKeys.size < SHORT_LIST) { idleAtBottom = 2; break; }
-              scroller.scrollTop -= 120;
-              await sleep(scaled(200));
-              scroller.scrollTop = scroller.scrollHeight;
-              const nudgeEnd = Date.now() + scaled(1500);
-              while (Date.now() < nudgeEnd && !document.hidden && findRows().length <= rowsBefore && scroller.scrollHeight <= heightBefore) await sleep(scaled(150));
-              if (document.hidden) { idleAtBottom = 0; continue; }
-              grab();
-              if (found.size > nBefore || findRows().length > rowsBefore || scroller.scrollHeight > heightBefore) idleAtBottom = 0;
-              else { idleAtBottom = 2; break; }
-            }
-            bannerCount();
-            flush(0.25 + 0.7 * timeFrac(scrollT0, 15000));
-          }
-          complete = idleAtBottom >= 2 || earlyStop;
+          const atEnd = await scrollList(scroller, {
+            grab, full, cancelled, scaled, onHidden, count: () => found.size,
+            shortList: () => passKeys.size < SHORT_LIST,
+            stop: () => {
+              if (DOM.getSearchReqTotal() > reqsSeen) { dlog("pass.paged", { i, rows: passKeys.size }); reqsSeen = DOM.getSearchReqTotal(); }
+              if (reachedKnown()) { earlyStop = true; return true; }
+              const dupLimit = !dupStopCustom && wr.unchanged ? Math.min(DUP_STOP, 20) : DUP_STOP;
+              if (n > 0 && sinceNew >= dupLimit) { dupStop = true; dlog("pass.dupStop", { i, sinceNew, dupLimit, unchanged: !!wr.unchanged, passRows: passKeys.size }); return true; }
+              return false;
+            },
+            tick: () => { bannerCount(); flush(0.25 + 0.7 * timeFrac(scrollT0, 15000)); }
+          });
+          complete = atEnd || earlyStop;
           scroller.scrollTop = 0;
         }
         if (cancelled()) return;
         flush(1);
-        dlog("pass.read", { i, found: found.size, passRows: passKeys.size, complete, earlyStop, usedFallback, ms: Date.now() - passT0 });
+        dlog("pass.read", { i, found: found.size, passRows: passKeys.size, complete, earlyStop, ms: Date.now() - passT0 });
         let newest = null, oldest = null;
         passKeys.forEach((k) => {
           const t = tsOf.get(k);
           if (t && (!newest || t > newest)) newest = t;
           if (t && (!oldest || t < oldest)) oldest = t;
         });
-        const incremental = !!sinceMs && !usedFallback && complete && !full();
+        const incremental = !!sinceMs && complete && !full();
         if (incremental) oldest = new Date(ymdLocal(sinceMs) + "T00:00:00").getTime();
         // An incremental earlyStop hit known rows from a previously complete pass, so it doesn't indicate hitting the ~1,000 cap.
         if (pass.id !== "slice" && !((complete || dupStop || earlyStop) && passKeys.size < CAP_NEAR)) mayBeCut = true;
-        lastQuery = usedFallback ? pass.fallback : kql;
+        lastQuery = kql;
         if (passKeys.size) lists.push({ q: lastQuery, n: passKeys.size, i });
         report(jobId, { passDone: {
-          i, keys: Array.from(passKeys), scanned: passKeys.size, queriesRun,
-          complete: !usedFallback && complete && !full(), earlyStop: earlyStop || incremental, newest, oldest, fallback: usedFallback, dupStop
+          i, keys: Array.from(passKeys), scanned: passKeys.size, queriesRun: 1,
+          complete: complete && !full(), earlyStop: earlyStop || incremental, newest, oldest, fallback: false, dupStop
         } });
       }
       if (cancelled()) return;
@@ -483,42 +494,7 @@
             const first = findRows()[0];
             const scroller = first && scrollParent(first);
             if (scroller) {
-              let deadline = Date.now() + 60000;
-              let idleAtBottom = 0;
-              while (!full() && idleAtBottom < 2 && Date.now() < deadline && !cancelled()) {
-                if (document.hidden) {
-                  const h0 = Date.now();
-                  await waitWhileHidden(cancelled, onHidden);
-                  deadline += Date.now() - h0;
-                  if (cancelled()) return;
-                  continue;
-                }
-                const nBefore = found.size, rowsBefore = findRows().length, heightBefore = scroller.scrollHeight;
-                scroller.scrollTop += Math.max(200, scroller.clientHeight * 0.85);
-                const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-                const waitEnd = Date.now() + scaled(atBottom ? 2000 : 350);
-                while (Date.now() < waitEnd && !document.hidden) {
-                  await sleep(scaled(150));
-                  fbGrab();
-                  if (atBottom && (found.size > nBefore || findRows().length > rowsBefore || scroller.scrollHeight > heightBefore)) break;
-                }
-                if (document.hidden) continue;
-                fbGrab();
-                const nowBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-                idleAtBottom = found.size === nBefore && atBottom && nowBottom ? idleAtBottom + 1 : 0;
-                if (idleAtBottom === 1) {
-                  scroller.scrollTop -= 120;
-                  await sleep(scaled(200));
-                  scroller.scrollTop = scroller.scrollHeight;
-                  const nudgeEnd = Date.now() + scaled(1500);
-                  while (Date.now() < nudgeEnd && !document.hidden && findRows().length <= rowsBefore && scroller.scrollHeight <= heightBefore) await sleep(scaled(150));
-                  if (document.hidden) { idleAtBottom = 0; continue; }
-                  fbGrab();
-                  if (found.size > nBefore || findRows().length > rowsBefore || scroller.scrollHeight > heightBefore) idleAtBottom = 0;
-                  else { idleAtBottom = 2; break; }
-                }
-                fbFlush();
-              }
+              await scrollList(scroller, { grab: fbGrab, full, cancelled, scaled, onHidden, count: () => found.size, tick: fbFlush });
               scroller.scrollTop = 0;
             }
             fbFlush();
@@ -573,12 +549,15 @@
   }
 
   // ---------- messages & page wiring ----------
+  let addressAsks = 0;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || (sender && sender.id && sender.id !== chrome.runtime.id)) return;
     if (msg.type === "ping") {
-      const account = myDisplayName();
-      sendResponse({ ok: true, hasSearch: !!findSearchInput(), hasRows: findRows().length > 0, account, pageId: PAGE_ID,
-        accountPending: !account && !!document.querySelector("#owa-me-control-container, [data-automation-id='meControl'], #O365_MainLink_Me") });
+      const address = myAddress();
+      // Outlook draws its folder pane a moment after its search box and list: worth waiting for only then,
+      // and not again for a pane that stays hidden.
+      sendResponse({ ok: true, hasSearch: !!findSearchInput(), hasRows: findRows().length > 0, address, pageId: PAGE_ID,
+        addressPending: !address && performance.now() < 20000 && addressAsks++ < 4 });
       return;
     }
     if (msg.type === "collect") {

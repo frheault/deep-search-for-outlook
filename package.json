@@ -1,11 +1,12 @@
 {
   "name": "deep-search-for-ms365",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "private": true,
   "description": "Chrome, Edge and Firefox extension: typo-tolerant, thorough search for Outlook on the web with a ranked results panel.",
   "license": "MIT",
   "scripts": {
-    "test": "node tests/unit.test.js",
+    "test": "node tests/unit.test.js && node tests/background.test.js",
+    "lint": "eslint .",
     "test:all": "npm test && npm run test:smoke && npm run test:e2e && npm run test:dock",
     "test:e2e": "node tests/e2e.test.js",
     "test:smoke": "node tests/smoke.test.js",
@@ -16,6 +17,7 @@
   },
   "devDependencies": {
     "addons-linter": "10.18.0",
+    "eslint": "^9.39.4",
     "playwright": "^1.49.0"
   },
   "engines": {

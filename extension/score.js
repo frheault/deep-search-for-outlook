@@ -59,6 +59,16 @@
         if (fixes.has(t)) entry.fix = fixes.get(t);
         if (n.code) entry.partWords = n.parts.map(norm); // INV-2024-0457 written as "INV 2024 0457"
       }
+      if (neg) {
+        // -art drops art and arts, not article. Unfinished words (-elef, -budg*) and sender names still
+        // match the start of a word.
+        entry.prefix = /\*$/.test(n.value) || field === "from" || (!n.quoted && n.type !== "phrase" && !/^\d+$/.test(t) && !DS.isKnownWord(t));
+        entry.notForms = new Set([t]);
+        if (!phrase && !n.quoted && s.wordForms !== false) {
+          DS.wordForms(t).forEach((f) => entry.notForms.add(f));
+          if (/^\p{L}{2,}$/u.test(t)) entry.notForms.add(t + (/(?:[sxz]|ch|sh)$/.test(t) ? "es" : "s")); // meetings, taxes, CVs
+        }
+      }
       (neg ? nots : terms).push(entry);
     })(tree, false, null, false);
     // One entry per word; a word typed twice ("budget +budget") keeps its + wherever it was written.
@@ -219,13 +229,14 @@
   const BODY_IN = 0.9, ATTACH_IN = 0.8; // a word surely in the email but not visible: body, or attachment
   const BODY_W = 0.12;
   const COVER_MIN = 0.7, NEAR_PTS = 6;
-  const PASS_W = { quoted: 1, exact: 1, unquoted: 1, forms: 0.8, slice: 0.8, typos: 0.45, any: 0.15 };
+  const PASS_W = { quoted: 1, exact: 1, unquoted: 1, forms: 0.8, slice: 0.8, typos: 0.45, any: 0.15, anyUnquoted: 0.15 };
   // How exact a step's proof is: the word itself, or also its forms, or also its typos.
   const PROOF_STEPS = { quoted: 1, unquoted: 1, exact: 1, forms: 0.8, slice: 0.8, typos: 0.6 };
   const CHECK_W = 0.8; // a word check searches the word with its forms, synonyms and typos
 
   // row: { from, subject, preview, text }
   function scoreRow(row, info, passId) {
+    const anyStep = passId === "any" || passId === "anyUnquoted";
     const fields = ["subject", "from", "preview"].filter((f) => row[f]);
     if (!fields.length) fields.push("text");
     const annotated = {};
@@ -289,11 +300,12 @@
       const checked = !groupSeen && !attached && members.some(checkedIn);
       const one = members.length === 1 ? members[0] : null;
       let proof = 0;
-      if (one && one.topLevel && !row.fallback && (stepProof || (passId === "any" && one.must))) {
+      if (one && one.topLevel && !row.fallback && (stepProof || (anyStep && one.must))) {
         // Quoted text is searched exactly in every step; "any of your words" still requires the + words.
         // The typos step finds the word or any likely typo of it, so it proves no more than that, even
         // when there is a "did you mean" spelling.
-        proof = one.phrase ? 1 : passId === "any" ? PROOF_STEPS.typos : stepProof;
+        // Without its quotes, a word also finds longer words that contain it: weaker proof than the exact word.
+        proof = one.phrase && passId !== "anyUnquoted" ? 1 : anyStep ? PROOF_STEPS.typos : stepProof;
       }
       // The stronger proof wins: a word check (CHECK_W) from an earlier, looser search doesn't lower
       // what this search's step proves.
@@ -316,8 +328,8 @@
       } else if (!groupSeen) {
         // Not visible in sender/subject/preview: it must be in the body (or an attachment).
         groupBest = 0.9 * BODY_W * passW;
-        if (isPhraseGroup && (passId === "any" || row.fallback)) missingPhrase++;
-        else if (groupMust && (passId === "any" || row.fallback)) missingMust++;
+        if (isPhraseGroup && (anyStep || row.fallback)) missingPhrase++;
+        else if (groupMust && (anyStep || row.fallback)) missingMust++;
       }
       total += weight * groupBest;
     });
@@ -373,7 +385,7 @@
   }
 
   // Words the person excluded (-word, -from:name, -subject:word): true if any top-level exclusion
-  // matches in the relevant visible field(s) at a word boundary (prefix match, matching Outlook KQL).
+  // matches in the relevant visible field(s): the whole word or its forms (see entry.prefix for the rest).
   // Exclusions on fields Outlook rows do not expose (to:, cc:, body:, attachment:) are not enforced here.
   function hasExcluded(row, info) {
     if (!info || !info.nots || !info.nots.length) return false;
@@ -390,7 +402,9 @@
         }
         return false;
       }
-      return words.some((w) => w === n.norm || w.startsWith(n.norm));
+      // "budget-2024" and "budget.xlsx" hold the word budget.
+      const is = (w) => n.notForms.has(w) || (n.prefix && w.startsWith(n.norm));
+      return words.some((w) => is(w) || (/[-_.]/.test(w) && !w.includes("@") && w.split(/[-_.]+/).some(is)));
     };
     return info.nots.some((n) => {
       if (n.topLevel === false) return false;

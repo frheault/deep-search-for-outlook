@@ -15,7 +15,7 @@ While a search runs, the Outlook tab is dimmed and displays a status banner with
 | Must be exact | Every word is required exactly as written: no typos, plurals or word forms. Spaces and commas separate words (`tractography bundle` = both words, anywhere in the email); put text in quotes to keep it together as a phrase (`"annual review"`). `OR` means either |
 | Must be similar | Every word is required, allowing typos, plurals, word roots, synonyms and codes with `-` or `_` |
 | Could be present | Searched with all of them first; emails with more of them rank higher. **Any of your words** (one of them is enough) runs by itself when the stricter steps found nothing or when you also gave required words; otherwise the results page offers it (it often adds hundreds of emails) |
-| Exclude | Leaves out emails containing these words (and their plurals) |
+| Exclude | Leaves out emails containing these words (and their plurals). `art` does not leave out "article"; type `art*` for that |
 | From / To | `alice, bob` (either), `alice AND bob` (both), `-name` (exclude; works with `AND`, multiple `-a -b`, and quoted names like `"Bob, Jr."`) |
 | Folders | All folders, Inbox only, Deleted / Archived, or User-created folders |
 | Date | Presets or custom date range (inverted dates swap automatically) |
@@ -32,7 +32,7 @@ Under **More options**, the **Recent searches** strip live-filters your encrypte
 - `+budget report`: `budget` required, `report` optional
 - `q3 OR q4`, `(q3 OR q4) budget`, `-draft` / `NOT draft`, `"annual review"`
 - `budg*` (prefix), `*w65` (substring filtered on results page), `INV-2024-0457` (also searched by parts)
-- Fields: `subject:`, `body:`, `from:`, `to:`, `cc:`, `received:"last week"`, `received>=2026-01-01`, `hasattachments:yes`, `isread:no`, `isflagged:yes`, `importance:high`, `category:Finance`, `attachment:report.xlsx`
+- Fields: `subject:`, `body:`, `from:`, `to:`, `cc:`, `received:"last week"`, `received>=2026-01-01`, `hasattachments:yes`, `isread:no`, `isflagged:yes`, `importance:high`, `category:Finance`, `attachment:report.xlsx`. A space after the colon is fine (`from: marie`)
 - Dates are `YYYY-MM-DD` and must exist: `received>=2026-02-31` (even on its own) stops with a message in the results panel instead of searching March, and isn't saved to Recent searches. "Split by date" cuts periods on `received` or `sent`, whichever the search bounds (not both at once).
 
 ### Languages
@@ -43,7 +43,7 @@ Plurals, word roots, synonyms and typo guesses follow **English and French** (ty
 
 Tip: Outlook's own layout setting (Settings > Mail > Layout) can show the preview on 2 lines instead of 1. Deep Search reads the preview Outlook shows, so 2 lines gives it more text to match and score.
 
-Results open as a panel at the bottom of the Outlook tab: drag its top edge to resize, use the buttons for collapse, taller/shorter, open in a new tab, and close (closing stops a search that is still running). It collapses by itself when you open an email or the Deep Search form.
+Results open as a panel at the bottom of the Outlook tab: drag its top edge to resize, use the buttons for collapse, taller/shorter, open in a new tab, and close (closing stops a search that is still running). It collapses by itself when you open an email or the Deep Search form. In a small window it shrinks so its buttons stay in reach.
 
 - **Group** (`Band`, `Year`, `Folder`, `Flat`) and **Sort** dropdowns reorganize cards without re-running the search; hover a card's score badge for the score breakdown and which step found it.
 - **Filter** (`/`) performs fuzzy filtering; the **Filters** popover holds `Only show` checkboxes, **Folders**, and **Score using** term toggles to rescore without re-searching.

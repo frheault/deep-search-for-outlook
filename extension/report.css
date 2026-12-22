@@ -245,6 +245,7 @@ html.embedded .legend { display: none; }
 .stepdots span { margin-left: 4px; opacity: .9; }
 @keyframes dsPulse { from { opacity: .35; } to { opacity: 1; } }
 .gn-from .me { font-weight: 600; }
+.gn-from b, .gn-subj b { font-weight: 700; } /* not 900: some fonts lose the dot of an i */
 
 /* ---- inside Outlook (docked): one quiet header, like Outlook's own panes ----
    The dock's own title row already says Deep Search, so the coloured app bar becomes a plain

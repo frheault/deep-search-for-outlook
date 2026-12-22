@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.2.0
+- From with a full name (`Marie Tremblay`): emails found by the plain-word retry are no longer all hidden as "not from" that person; the whole name is checked, in any order.
+- Accounts: results are kept apart by the account's email address (hashed, in memory) instead of its display name, so two accounts with the same name never share results. If the address can't be read (folder pane hidden), results are reused only until Outlook reloads.
+- Searches with a relative date (`received:today`, `"last week"`) run again on another day instead of showing the earlier day's results.
+- `from: marie` (with a space) works like `from:marie`; a field with nothing after it is ignored.
+- Unread, flagged and attachment come from the row's own markers, no longer from words in the email ("non lucratif", "flagged").
+- Dates: `Mar 3` is read as March 3 (it was dropped as "mardi"); "Yesterday" and weekdays are right around clock changes; the CSV export uses local time, as on the page.
+- Excluding `-art` hides "art" and "arts", no longer "article" (`-art*` still does).
+- An optional word no longer makes a search with a quoted required word find fewer emails: "Any of your words" also runs without the quotes.
+- A slow first search is waited for: Outlook's "Searching..." message was taken for "no results" after 2 to 4 seconds, and that step's emails were skipped.
+- With Outlook's "Do not group messages" layout, emails of one conversation are no longer merged into one result.
+- Smaller windows: the results panel's title bar no longer slides off the top when the window shrinks, and the search form ends above the collapsed panel, so its Deep search button stays in reach.
+- Progress updates no longer read every result found so far.
+- Code and tests: one scrolling routine for all steps, ESLint, tests of the background worker, and browser tests that recover when the extension starts slowly; they now also run on pushes to main and version tags.
+
 ## 4.1.0
 - Typo matching: a stray trailing letter (`recobundlesX`, `recobundlex`) is now dropped among the first typo guesses (`kinds.missing`), matching the existing prioritization for end-of-word swaps and doubled letters. In live Outlook testing, `recobundlex` went from 15 to 239 emails (matching `recobundle`) and `recobundlesX` from 98 to 204 emails (matching `recobundles`).
 - Advanced form & query parsing: `From`/`To`/`Category`/`Attachment name` now split outside term-bounded quotes (keeping `"Bob, Jr."` and `"A, B"` intact while still blocking quote-spoof inputs), handle `alice AND -bob`, `-alice -bob`, and space-separated `-term` exclusions (`aim_cimus -old`, `aim_cimus AND i360 -old`) while keeping names like `Project - Alpha`. Unclosed field quotes (`from:"a`) no longer drop the last letter, and top-level `-(...)` groups are hoisted like `-word`.

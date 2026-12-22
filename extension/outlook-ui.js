@@ -81,19 +81,30 @@
     return { host, box, focus: () => form.focus(), reloadHistory: () => form.reloadHistory && form.reloadHistory() };
   }
 
+  // Under its button, inside the window, and above the collapsed results panel (its last row is the Search button).
+  function placePanel() {
+    const anchor = document.getElementById(MENU_ID) || document.getElementById(BTN_ID);
+    const r = anchor ? anchor.getBoundingClientRect() : { left: 20, bottom: 60, right: 400 };
+    const w = Math.min(PANEL_WIDTH, window.innerWidth - 16);
+    const free = window.innerHeight - r.bottom - 18 - (dock && dock.host.isConnected ? DOCK_BAR : 0);
+    panel.box.style.width = w + "px";
+    panel.box.style.top = Math.round(r.bottom + 6) + "px";
+    panel.box.style.maxHeight = Math.max(160, free) + "px";
+    panel.box.style.left = Math.round(Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))) + "px";
+  }
+  // Outlook moves its search bar a moment after the window changes size.
+  window.addEventListener("resize", () => {
+    const again = () => { if (panel && !panel.host.hidden) placePanel(); };
+    again();
+    setTimeout(again, 400);
+  });
   function openPanel() {
     if (!panel) panel = buildPanel();
     if (themeSetting === "system") panel.host.setAttribute("data-theme", outlookShade() || "system");
     if (dock && dock.setMin) dock.setMin(true);
-    const anchor = document.getElementById(MENU_ID) || document.getElementById(BTN_ID);
-    const r = anchor ? anchor.getBoundingClientRect() : { left: 20, bottom: 60, right: 400 };
     panel.host.hidden = false;
     panel.host.style.display = "";
-    const w = Math.min(PANEL_WIDTH, window.innerWidth - 16);
-    panel.box.style.width = w + "px";
-    panel.box.style.top = Math.round(r.bottom + 6) + "px";
-    panel.box.style.maxHeight = Math.max(240, window.innerHeight - r.bottom - 18) + "px";
-    panel.box.style.left = Math.round(Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))) + "px";
+    placePanel();
     panel.reloadHistory();
     panel.focus();
   }
@@ -189,7 +200,7 @@
     const sh = host.attachShadow({ mode: "open" });
     const dockCss = `
       :host { all: initial; }
-      .d { position: fixed; left: 8px; right: 8px; bottom: 0; z-index: 2147483001; display: flex; flex-direction: column;
+      .d { position: fixed; left: 8px; right: 8px; bottom: 0; max-height: max(160px, calc(100vh - 90px)); z-index: 2147483001; display: flex; flex-direction: column;
         background: var(--ds-bg1); color: var(--ds-fg1); border: 1px solid var(--ds-stroke2); border-bottom: 0;
         border-radius: 8px 8px 0 0; overflow: hidden; box-shadow: var(--ds-shadow28); font: 12px/16px var(--ds-font); }
       .grip { position: absolute; left: 0; right: 0; top: 0; height: 6px; cursor: ns-resize; touch-action: none; z-index: 1; }

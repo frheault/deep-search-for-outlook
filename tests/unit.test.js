@@ -543,7 +543,7 @@ test("step labels: the unquoted rerun reads as the exact step", () => {
 
 test("fix A: a step that only adds quotes to an earlier step is skipped", () => {
   const ids = (q) => D.buildPasses(q, {}).map((p) => p.id).join(",");
-  assert.strictEqual(ids('github +"bradipho" from:laurent'), "quoted,unquoted,forms,typos,any");
+  assert.strictEqual(ids('github +"bradipho" from:laurent'), "quoted,unquoted,forms,typos,any,anyUnquoted");
   assert.strictEqual(ids('+"bradipho" +"github" from:laurent'), "quoted,unquoted");
   assert.strictEqual(ids("+budget report"), "quoted,exact,typos,any".replace("typos", "forms,typos")); // nothing quoted: unchanged
   assert.ok(D.buildPasses('"annual review" budget', {}).some((p) => p.id === "exact")); // a phrase keeps its step
@@ -862,5 +862,86 @@ test("badDates catches date-only invalid dates", () => {
   assert.deepStrictEqual(D.badDates("received>=2026-02-28"), []);
 });
 
+console.log("review fixes");
+test("From on the results page: full names match whatever the order, wrong senders don't", () => {
+  const f = (from, extra) => D.personFilters(D.formToQuery(Object.assign({ must: "budget", from }, extra), { flags: false }));
+  const full = f("Marie Tremblay");
+  assert.deepStrictEqual(full.from, ["marie tremblay"]);
+  assert.strictEqual(full.mismatch("Marie Tremblay"), false);
+  assert.strictEqual(full.mismatch("Tremblay, Marie"), false);
+  assert.strictEqual(full.mismatch("Marie Gagnon"), true);
+  assert.strictEqual(f("alice, bob").mismatch("Bob Martin"), false);
+  assert.strictEqual(f("alice, bob").mismatch("Carol"), true);
+  assert.strictEqual(f("-Bob Martin").mismatch("Bob Martin"), true);
+  assert.strictEqual(f("-Bob Martin").mismatch("Bob Gagnon"), false);
+  assert.strictEqual(f("marie@example.com").mismatch("Bob"), false); // an address can't be checked against a name
+  assert.strictEqual(f("Marie Tremblay", { to: "bob" }).mismatch("Carol"), true);
+  assert.strictEqual(D.personFilters("budget OR from:marie").mismatch("Carol"), false); // may match by the other word
+});
+test("the plain-word retry has no * left from names", () => {
+  assert.strictEqual(D.plainQuery("+budget AND (from:*Marie* AND from:*Tremblay*)"), "budget Marie Tremblay");
+});
+test("a space after a field name still belongs to the field", () => {
+  const kql = (q) => D.buildPasses(q, {}, { fuzzy: false }).find((p) => p.id === "exact" || p.id === "quoted").kql;
+  assert.strictEqual(kql("from: marie budget"), kql("from:marie budget"));
+  assert.strictEqual(kql('From:  "Marie Tremblay" budget'), kql('from:"Marie Tremblay" budget'));
+  assert.strictEqual(kql("budget -from: bob"), kql("budget -from:bob"));
+  assert.strictEqual(kql("subject: (a1 OR b2)"), kql("subject:(a1 OR b2)"));
+  for (const q of ["budget from:", "from: To: bob budget", 'from:"" budget', "budget (from: )"]) assert.ok(!/from:(?:\s|\)|$|"")/i.test(kql(q)), q + " -> " + kql(q));
+  assert.ok(kql('"from: marie" budget').includes('"from: marie"')); // quoted text is left alone
+});
+test("searches with a relative date are another search the next day", () => {
+  const day = (n) => new Date(2026, 11, n, 12).getTime();
+  const id = (raw, n) => D.searchId({ raw, mailbox: "m", now: day(n) });
+  for (const q of ["budget received:today", 'budget received:"last week"', "sent:yesterday"]) {
+    assert.notStrictEqual(id(q, 21), id(q, 22), q);
+    assert.strictEqual(id(q, 21), id(q, 21), q);
+  }
+  for (const q of ["budget", "budget received>=2026-01-01"]) assert.strictEqual(id(q, 21), id(q, 22), q);
+});
+test("dates: March isn't mardi, and days are calendar days across clock changes", () => {
+  const now = new Date(2026, 11, 22, 10).getTime();
+  const ymd = (t) => { const d = new Date(t); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].join("-"); };
+  assert.strictEqual(ymd(D.parseOutlookDate("Mar 3, 2025", now, "en-US")), "2025-3-3");
+  assert.strictEqual(ymd(D.parseOutlookDate("Mar 3", now, "en-US")), "2026-3-3");
+  assert.strictEqual(new Date(D.parseOutlookDate("mar.", now, "fr-CA")).getDay(), 2);
+  const run = "const D=require(" + JSON.stringify(path.join(EXT, "query.js")) + ");" +
+    "for (const t of ['Yesterday','Sun','Sat']) console.log(new Date(D.parseOutlookDate(t,new Date(2026,2,9,10).getTime(),'en-US')).getDate())";
+  const out = require("child_process").execFileSync(process.execPath, ["-e", run], { env: Object.assign({}, process.env, { TZ: "America/Toronto" }) });
+  assert.deepStrictEqual(String(out).trim().split(/\s+/), ["8", "8", "7"]);
+});
+test("excluding a word hides it and its forms, not longer words", () => {
+  const hides = (q, subject, from) => S.hasExcluded({ subject, from: from || "x", preview: "" }, S.extractTerms(q));
+  assert.strictEqual(hides("budget -art", "Budget article"), false);
+  assert.strictEqual(hides("budget -art", "Art budget"), true);
+  assert.strictEqual(hides("budget -report", "Budget reports"), true);
+  assert.strictEqual(hides("budget -art*", "Budget article"), true);   // typed as a prefix
+  assert.strictEqual(hides('budget -"report"', "Budget reports"), false); // quoted: exactly that
+  assert.strictEqual(hides("budget -from:alex", "Budget", "Alexandra Roy"), true);
+});
+test("the unquoted any-word step proves a quoted word less than the quoted steps", () => {
+  const info = S.extractTerms('+"bradipho" github', {}), row = { from: "Laurent", subject: "Hello", preview: "nothing here" };
+  assert.ok(S.scoreRow(row, info, "anyUnquoted").score < S.scoreRow(row, info, "any").score);
+  assert.ok(!D.buildPasses('"bradipho" github', {}).some((p) => p.id === "anyUnquoted")); // nothing required: only a suggestion
+});
+
+test("review 2: excluded words in file names, codes and plurals", () => {
+  const hides = (q, subject) => S.hasExcluded({ subject, from: "x", preview: "" }, S.extractTerms(q));
+  for (const [q, s] of [["-budget", "budget-2024 draft"], ["-budget", "budget_final"], ["-budget", "see budget.xlsx"], ["-art", "art-work"],
+    ["-meeting", "Meetings"], ["-box", "boxes"], ["-tax", "taxes"], ["-class", "classes"], ["-cv", "CVs"]]) assert.strictEqual(hides("report " + q, s), true, q + " / " + s);
+  for (const [q, s] of [["-car", "she cares"], ["-art", "bob@art.com"], ["-art", "article"], ["-art", "Martin part"], ["-2024", "20245"], ['-"budget"', "budgets"]]) assert.strictEqual(hides("report " + q, s), false, q + " / " + s);
+});
+test("review 2: names with special letters, titles, domains and parts of names", () => {
+  const bad = (from, sender) => D.personFilters(D.formToQuery({ must: "budget", from }, { flags: false })).mismatch(sender);
+  for (const [f, s] of [["Lukasz Nowak", "\u0141ukasz Nowak"], ["Bjorn Dahl", "Bj\u00f8rn Dahl"], ["Dr. Marie Tremblay", "Marie Tremblay"], ["usherbrooke.ca", "Bob"],
+    ["me", "Marie Tremblay"], ["-ann", "Joanne Roy"], ["Marie-Eve Roy", "Roy, Marie-\u00c8ve"]]) assert.strictEqual(bad(f, s), false, f + " / " + s);
+  for (const [f, s] of [["-ann", "Ann Roy"], ["Dr. Marie Tremblay", "Dr. Bob Roy"], ["Bjorn", "Lars Dahl"]]) assert.strictEqual(bad(f, s), true, f + " / " + s);
+});
+test("review 2: spaces after fields with dates, repeated fields and lone punctuation", () => {
+  const q = (s) => D.buildQuery(s, {}).kql;
+  assert.strictEqual(q("budget received: last week"), q('budget received:"last week"'));
+  assert.strictEqual(q("from: from: bob"), "from:bob");
+  for (const s of ["budget from: -", "budget from: , report", "budget from:-", 'budget from:"-"', "budget from:*"]) assert.ok(!/from/.test(q(s)), s + " -> " + q(s));
+});
 console.log("\n" + passed + " passed, " + failed + " failed");
 process.exit(failed ? 1 : 0);

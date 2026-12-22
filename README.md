@@ -50,7 +50,8 @@ Requires Node.js 18+.
 
 ```bash
 npm install                 # dev dependency: Playwright
-npm test                    # unit tests (~1 s)
+npm test                    # unit and background-worker tests (~2 s)
+npm run lint                # ESLint (also run in CI)
 npm run test:smoke          # page smoke tests in headless Chromium
 npm run test:e2e            # end-to-end tests against mock Outlook (about 6-8 min)
 npm run test:dock           # bottom panel, cancel, Stop and frame-fallback tests

@@ -6,7 +6,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const assert = require("assert");
-const { chromium } = require("playwright");
+const { launch } = require("./launch.js");
 
 const EXT = path.resolve(process.env.EXT_DIR || path.join(__dirname, "..", "extension"));
 const MOCK = fs.readFileSync(path.join(__dirname, "mock-outlook.html"), "utf8");
@@ -20,23 +20,10 @@ async function test(name, fn) {
 }
 
 (async () => {
-  const chromeBin = process.env.CHROME_BIN || undefined;
-  const args = ["--disable-dev-shm-usage", `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`];
-  if (process.env.CI) args.unshift("--no-sandbox");
-  const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "ds-profile-")), {
-    channel: chromeBin ? undefined : "chromium",
-    headless: !process.env.HEADED,
-    viewport: { width: 1280, height: 800 },
-    executablePath: chromeBin,
-    ignoreDefaultArgs: ["--disable-extensions"],
-    args
-  });
-  const swPromise = ctx.serviceWorkers()[0] ? null : ctx.waitForEvent("serviceworker", { timeout: 60000 });
-  if (swPromise) swPromise.catch(() => {});
+  const { ctx, sw } = await launch(EXT, "ds-profile-");
   await ctx.route("https://outlook.office.com/**", (r) => r.fulfill({ contentType: "text/html", body: MOCK }));
   // The mock's stand-in for Outlook's search request: answered after 0.7 s, just before its list shows.
   await ctx.route("https://outlook.office.com/searchservice/api/v2/query**", (r) => setTimeout(() => r.fulfill({ contentType: "application/json", body: "{}" }).catch(() => {}), 700));
-  const sw = ctx.serviceWorkers()[0] || await swPromise;
   const extId = sw.url().split("/")[2];
   await sw.evaluate(() => chrome.storage.sync.set({ historyYears: 3, maxResults: 150 }));
   // Shorter built-in pauses make the run several times faster. FULL_SPEED=1 keeps the real timings (use before a release).

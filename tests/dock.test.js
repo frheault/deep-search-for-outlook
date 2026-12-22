@@ -3,9 +3,8 @@
 "use strict";
 const path = require("path");
 const fs = require("fs");
-const os = require("os");
 const assert = require("assert");
-const { chromium } = require("playwright");
+const { launch } = require("./launch.js");
 
 const EXT = path.resolve(process.env.EXT_DIR || path.join(__dirname, "..", "extension"));
 const MOCK = fs.readFileSync(path.join(__dirname, "mock-outlook.html"), "utf8");
@@ -16,22 +15,9 @@ async function test(name, fn) {
 }
 
 (async () => {
-  const chromeBin = process.env.CHROME_BIN || undefined;
-  const args = ["--disable-dev-shm-usage", `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`];
-  if (process.env.CI) args.unshift("--no-sandbox");
-  const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), "ds-dock-")), {
-    channel: chromeBin ? undefined : "chromium",
-    headless: !process.env.HEADED,
-    viewport: { width: 1280, height: 800 },
-    executablePath: chromeBin,
-    ignoreDefaultArgs: ["--disable-extensions"],
-    args
-  });
+  const { ctx, sw } = await launch(EXT, "ds-dock-");
   let csp = null; // a page rule that forbids framing anything but Outlook itself
-  const swPromise = ctx.serviceWorkers()[0] ? null : ctx.waitForEvent("serviceworker", { timeout: 60000 });
-  if (swPromise) swPromise.catch(() => {});
   await ctx.route("https://outlook.office.com/**", (r) => r.fulfill({ contentType: "text/html", body: MOCK, headers: csp ? { "Content-Security-Policy": csp } : {} }));
-  const sw = ctx.serviceWorkers()[0] || await swPromise;
   const errors = [];
   const ol = await ctx.newPage();
   ol.on("pageerror", (e) => errors.push("outlook: " + e.message));
@@ -64,6 +50,27 @@ async function test(name, fn) {
     assert.ok(await h() < 60, "collapsed height " + await h());
     await ol.evaluate(() => document.getElementById("m365-deep-search-dock").shadowRoot.querySelector("[data-a=toggle]").click());
     assert.ok(Math.abs(await h() - full) < 4);
+  });
+  await test("a smaller window keeps the panel's buttons and the form's Search button in reach", async () => {
+    const box = (sel) => ol.evaluate((sel) => { const r = document.getElementById("m365-deep-search-dock").shadowRoot.querySelector(sel).getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }, sel);
+    const click = (a) => ol.evaluate((a) => document.getElementById("m365-deep-search-dock").shadowRoot.querySelector("[data-a=" + a + "]").click(), a);
+    await click("grow");
+    await ol.setViewportSize({ width: 900, height: 420 });
+    const close = await box("[data-a=close]");
+    assert.ok(close.top >= 0 && close.bottom <= 420, JSON.stringify(close));
+    await ol.click("#m365-deep-search-btn");
+    const form = () => ol.evaluate(() => {
+      const root = Array.from(document.querySelectorAll("*")).map((e) => e.shadowRoot).find((r) => r && r.querySelector(".p"));
+      return root.querySelector(".p").getBoundingClientRect().bottom;
+    });
+    assert.ok(await form() <= (await box(".d")).top, "form ends at " + await form());
+    await ol.setViewportSize({ width: 700, height: 360 });
+    await ol.waitForTimeout(500);
+    assert.ok(await form() <= (await box(".d")).top, "after resizing, form ends at " + await form());
+    await ol.click("#m365-deep-search-btn");
+    await ol.setViewportSize({ width: 1280, height: 800 });
+    await click("toggle");
+    await click("grow");
   });
   await test("close removes the dock", async () => {
     await ol.evaluate(() => document.getElementById("m365-deep-search-dock").shadowRoot.querySelector("[data-a=close]").click());

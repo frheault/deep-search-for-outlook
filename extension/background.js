@@ -19,10 +19,11 @@ const ctxKey = (id) => "ctx:" + id;
 // A search's rows are kept apart from the rest of its state: progress updates (many) then rewrite
 // a few hundred bytes, and the rows (up to a few MB) are written only when they change.
 const rowsKey = (id) => "rows:" + id;
+async function getJobMeta(id) { return (await chrome.storage.session.get(jobKey(id)))[jobKey(id)]; } // without its rows
+async function getRows(id) { return (await chrome.storage.session.get(rowsKey(id)))[rowsKey(id)] || []; }
 async function getJob(id) {
-  const got = await chrome.storage.session.get([jobKey(id), rowsKey(id)]);
-  const j = got[jobKey(id)];
-  return j ? Object.assign(j, { rows: got[rowsKey(id)] || j.rows || [] }) : j;
+  const [job, rows] = await Promise.all([getJobMeta(id), getRows(id)]);
+  return job ? Object.assign(job, { rows }) : job;
 }
 // Memory (session storage) is limited (10 MB in Chrome). When it is full: older searches' results go
 // first, then half of the remembered rows; if it still doesn't fit, the caller gets the error.
@@ -71,9 +72,11 @@ async function patchJob(id, patch) {
   // Serialize writes per job so progress updates never overwrite each other.
   const prev = writeQueue.get(id) || Promise.resolve();
   const next = prev.then(async () => {
-    const job = (await getJob(id)) || { id };
+    const job = (await getJobMeta(id)) || { id };
     // Late progress from a cancelled search is dropped (a restart sets `cancelled` explicitly).
     if (job.cancelled && !("cancelled" in patch)) return job;
+    // The rows can be megabytes: read only for an update that uses them, not for every progress tick.
+    if (patch.newRows || patch.attachDone || patch.wordDone || patch.status === "done") job.rows = await getRows(id);
     if (patch.cancelled) { clearCacheCtx(id); activeOutlookJobs.delete(job.outlookTabId); }
     const ctx = patch.cancelled ? null : await loadCacheCtx(id);
     let ctxDirty = false;
@@ -274,34 +277,48 @@ async function findOutlookTab(preferId, settings, onWait) {
 // Track which Outlook tab is currently running which job so tab-close can fail fast.
 const activeOutlookJobs = new Map(); // outlookTabId -> jobId
 
-// The mailbox a tab shows: its address (personal or a shared mailbox) and who is signed in
-// ("outlook.office.com/me#marie tremblay"). The account part is left out when the tab can't tell yet.
-// A tab that just loaded may not show the name yet: it is waited for (up to ~3 s) while Outlook's
-// account control is still drawing, and the last name seen in that tab is used if it never comes, so
-// the same mailbox doesn't get two identities (two search IDs, two caches) a few seconds apart.
+// The mailbox a tab shows: its address (personal or a shared mailbox) and whose it is, after a "#":
+//   "a:<hash>"   the account's email address, hashed. Never the display name: one person's two accounts
+//                often have the same one, and would then share results.
+//   "p:<id>"     the address can't be read (folder pane hidden): this page load only. Switching accounts
+//                reloads Outlook, so results are reused within the load and never across accounts.
+//   nothing      the tab hasn't answered yet: nothing is reused.
+// A tab that just loaded may not show the address yet: it is waited for (up to ~3 s), and an address
+// seen earlier in the same page load still counts.
 async function mailboxOfTab(t) {
-  const base = self.DSCache.mailboxId(t.url);
-  let account = "", pageId = "";
-  for (let i = 0; i < 7 && !account; i++) {
+  const base = self.DSCache.mailboxId(t.url), key = "acct:" + t.id;
+  let address = "", pageId = "";
+  for (let i = 0; i < 7 && !address; i++) {
     const r = await Promise.race([ping(t.id), sleep(1500).then(() => null)]);
-    account = r && typeof r.account === "string" ? r.account.trim().toLowerCase().slice(0, 120) : "";
+    address = r && typeof r.address === "string" ? r.address.trim().slice(0, 320) : "";
     pageId = (r && r.pageId) || pageId;
-    if (account || !r || !r.accountPending) break;
+    if (address || !r || !r.addressPending) break;
     await sleep(450);
   }
-  const key = "acct:" + t.id;
-  if (account) chrome.storage.session.set({ [key]: { base, account, pageId } }).catch(() => {});
-  else {
-    // Only a name seen in this same page load (same address): after an account switch Outlook reloads.
-    const seen = (await chrome.storage.session.get(key).catch(() => ({})))[key];
-    if (seen && seen.base === base && pageId && seen.pageId === pageId) account = seen.account;
+  if (address) {
+    const id = "a:" + (await self.DSCache.addressHash(address));
+    await chrome.storage.session.set({ [key]: { id, pageId } }).catch(() => {});
+    return base + "#" + id;
   }
-  return account ? base + "#" + account : base;
+  if (!pageId) return base;
+  const seen = (await chrome.storage.session.get(key).catch(() => ({})))[key];
+  return base + "#" + (seen && seen.pageId === pageId ? seen.id : "p:" + pageId);
 }
-// Same mailbox, unless both say who is signed in and they differ (or the addresses differ).
+// Same mailbox, unless the addresses differ or both accounts are known and differ.
 function sameMailbox(a, b) {
-  const [ua, aa] = String(a || "").split("#"), [ub, ab] = String(b || "").split("#");
-  return ua === ub && (!aa || !ab || aa === ab);
+  const [ua, aa = ""] = String(a || "").split("#"), [ub, ab = ""] = String(b || "").split("#");
+  return ua === ub && !(aa.startsWith("a:") && ab.startsWith("a:") && aa !== ab);
+}
+// What a search finds is remembered under the account it started in, so it goes on only when the tab surely
+// shows that one: the same account, or the same page load whose address has shown up since. A tab that was
+// reloaded and can't tell whose mailbox it shows may be another account's.
+async function sameAccountNow(started, now, tabId) {
+  const a = String(started || "").split("#")[1], b = String(now || "").split("#")[1];
+  if (!sameMailbox(started, now)) return false;
+  if (!a || a === b) return true;
+  if (!b || !a.startsWith("p:")) return false;
+  const seen = (await chrome.storage.session.get("acct:" + tabId).catch(() => ({})))["acct:" + tabId];
+  return !!seen && "p:" + seen.pageId === a;
 }
 async function resolveMailboxForId(sourceTabId, settings) {
   if (sourceTabId) {
@@ -315,7 +332,7 @@ async function resolveMailboxForId(sourceTabId, settings) {
   if (mail && mail.url) return mailboxOfTab(mail);
   return self.DeepSearch.sanitizeOutlookHost(settings.outlookHost).replace(/^outlook\.(office365|cloud)\./, "outlook.office.") + "/me";
 }
-const OTHER_ACCOUNT = "Outlook now shows another account or mailbox than the one this search was started in. Search again from that Outlook tab.";
+const OTHER_ACCOUNT = "Outlook was reloaded or now shows another account or mailbox than the one this search was started in. Search again from that Outlook tab.";
 
 // ---------- repeat-search cache ----------
 const cacheCtx = new Map(); // jobId -> { mailbox, prep, seenThisRun, passState, days }
@@ -381,8 +398,9 @@ async function startJob({ raw, sourceTabId, reportTabId, dockTabId, history, fol
 
   const dockTab = dockTabId || sourceTabId;
   // Deduplicate: an identical, finished search is shown again in the dock (or focused if already in a tab).
-  if (!force && !anyWords && !reportTabId) {
-    const prev = await getJob(id);
+  // Without knowing whose mailbox this is (no Outlook tab open yet), nothing found earlier is shown again.
+  if (!force && !anyWords && !reportTabId && /#/.test(mailbox)) {
+    const prev = await getJobMeta(id);
     if (dockTab && prev && prev.status === "done" && !prev.stoppedByUser && (prev.count || 0) > 0) {
       await cancelRunningJobs(id); // showing another search here must not leave one running behind it
       // Same words, maybe other filters (Has attachment…): they only filter the results page, so the
@@ -433,6 +451,7 @@ async function startJob({ raw, sourceTabId, reportTabId, dockTabId, history, fol
   });
   dlog("startJob", { id, raw, folder, history: !!history, fuzzy, force: !!force, mailbox,
     passes: passes.map((p) => [p.id, p.kql, p.fallback || null]) });
+  passes.forEach((p) => { const day = self.DeepSearch.relativeDay(p.kql); if (day) p.day = day; });
   // Only one search can drive the Outlook tab: stop any search still running before starting this one.
   await cancelRunningJobs();
   await patchJob(id, {
@@ -503,7 +522,7 @@ async function sessionStart() {
 }
 
 async function runCollect(id, sourceTabId, settings) {
-  const job = await getJob(id);
+  const job = await getJobMeta(id);
   const sessionAt = await sessionStart(); // every search, Refresh included, marks the session as started
   // Remembered results first, so the results page can show them straight away, before Outlook is even ready.
   let passes = job.passes;
@@ -570,8 +589,10 @@ async function runCollect(id, sourceTabId, settings) {
   dlog("contentReady", { id, ready });
   // The tab must still show the mailbox and account the search was started for (and cached under).
   try {
-    const now = await mailboxOfTab(await chrome.tabs.get(tabId));
-    if (job.mailbox && !sameMailbox(job.mailbox, now)) {
+    let now = await mailboxOfTab(await chrome.tabs.get(tabId));
+    // Outlook too busy to answer: ask again rather than guess.
+    for (let i = 0; i < 4 && !/#/.test(now); i++) { await sleep(500); now = await mailboxOfTab(await chrome.tabs.get(tabId)); }
+    if (job.mailbox && !(await sameAccountNow(job.mailbox, now, tabId))) {
       dlog("collect.otherAccount", { id });
       await patchJob(id, { status: "error", error: OTHER_ACCOUNT });
       return;
@@ -591,7 +612,7 @@ async function runCollect(id, sourceTabId, settings) {
   const order = passes.map((_, i) => i);
   dlog("passOrder", { id, order });
   await patchJob(id, { order: order.slice() }); // the results page lists the steps in the order they run
-  { const cur = await getJob(id); if (cur && cur.cancelled) { dlog("collect.skippedCancelled", { id }); return; } }
+  { const cur = await getJobMeta(id); if (cur && cur.cancelled) { dlog("collect.skippedCancelled", { id }); return; } }
   // The content script reports progress and results with "jobProgress" messages.
   try {
     dlog("quickCheck", { id, probe: probe ? { kql: probe.kql, since: probe.since } : null });
@@ -617,8 +638,8 @@ async function openResult({ jobId, key }) {
   dlog("openResult.opened", { tabId });
   if (!(await waitForContent(tabId, 45000))) { dlog("openResult.notReady", { tabId }); return { ok: false, error: "Outlook isn't ready." }; }
   // An email is opened only in the account it was found in.
-  if (job.mailbox && !sameMailbox(job.mailbox, await mailboxOfTab(await chrome.tabs.get(tabId)))) {
-    return { ok: false, error: "This email was found in another account or mailbox than the one Outlook shows now." };
+  if (job.mailbox && !(await sameAccountNow(job.mailbox, await mailboxOfTab(await chrome.tabs.get(tabId)), tabId))) {
+    return { ok: false, error: "This email was found in another account or mailbox than the one Outlook shows now, or Outlook was reloaded and doesn't show whose mailbox it is (show its folder pane, or search again)." };
   }
   try {
     const pass = row && job.passes && job.passes[row.pass];
@@ -783,7 +804,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       newRows: pt.newRows ? pt.newRows.length : undefined, stopped: pt.stoppedByUser,
       passDone: pt.passDone ? { i: pt.passDone.i, scanned: pt.passDone.scanned, queries: pt.passDone.queriesRun, complete: pt.passDone.complete,
         earlyStop: pt.passDone.earlyStop, fallback: pt.passDone.fallback, skipped: pt.passDone.skipped } : undefined });
-    getJob(msg.jobId).then((cur) => {
+    getJobMeta(msg.jobId).then((cur) => {
       if (!cur || (fromPage && cur.status !== "running") || (!fromPage && !(sender.tab && cur.outlookTabId === sender.tab.id))) {
         dlog("progress.ignored", { id: msg.jobId, known: !!cur, tab: sender.tab && sender.tab.id, owner: cur && cur.outlookTabId });
         return null;
@@ -807,7 +828,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Closing the results panel while its search runs stops that search (nothing from the interrupted
   // pass is cached; finished passes stay).
   if (msg.type === "dockClosed" && msg.jobId && sender.tab) {
-    getJob(msg.jobId).then(async (job) => {
+    getJobMeta(msg.jobId).then(async (job) => {
       if (job && job.status === "running" && job.dockTabId === sender.tab.id) await cancelJob(job, "Cancelled: the results panel was closed.");
       sendResponse({ ok: true });
     }).catch(() => sendResponse({ ok: false }));
@@ -824,7 +845,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "focusOutlook" && msg.jobId) {
     if (!fromPage) { sendResponse({ ok: false }); return; }
-    getJob(msg.jobId).then(async (job) => {
+    getJobMeta(msg.jobId).then(async (job) => {
       if (!job || !job.outlookTabId) return { ok: false };
       const tab = await chrome.tabs.update(job.outlookTabId, { active: true });
       if (tab && tab.windowId) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});

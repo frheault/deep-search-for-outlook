@@ -1,7 +1,10 @@
 name: Full end-to-end
-# The full suite loads the real extension in Chromium against a mock Outlook (about 8 minutes):
-# on every pull request, weekly, and on demand. Pushes get the quick checks in ci.yml.
+# The full suite loads the real extension in Chromium against a mock Outlook (about 8 minutes): on every
+# push to main, version tag and pull request, weekly, and on demand. Publish a version only when it passed.
 on:
+  push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -13,6 +16,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [dock, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -21,9 +28,6 @@ jobs:
         with: { node-version: 20 }
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - name: Dock tests
-        run: npm run test:dock
-        env: { CI: "1" }
-      - name: End-to-end tests
-        run: npm run test:e2e
+      - name: Browser tests (${{ matrix.suite }})
+        run: npm run test:${{ matrix.suite }}
         env: { CI: "1" }
