@@ -56,7 +56,7 @@
 
   // Scroll Outlook's current result list to the end, adding each row's key to `into`.
   async function readWholeList(into, cap, maxMs, idleWait, cancelled, scaled, onHidden, tick) {
-    const read = () => findRows().forEach((el) => into.add(rowKey(el)));
+    const read = () => findRows().forEach((el) => into.add(rowKey(el), el));
     read();
     const first = findRows()[0], sc = first && scrollParent(first);
     if (!sc) return true;
@@ -77,6 +77,11 @@
       if (document.hidden) { idle = 0; continue; }
       read();
       idle = into.size === n0 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4 ? idle + 1 : 0;
+      if (idle === 1) { // up and down again: Outlook sometimes misses the scroll that loads the next page
+        sc.scrollTop -= 120;
+        await sleep(scaled(200));
+        sc.scrollTop = sc.scrollHeight;
+      }
       if (tick) tick();
     }
     return idle >= 2;
@@ -129,86 +134,179 @@
     return idle >= 2;
   }
 
-  async function checkAttachments(jobId, attach, found, cancelled, scaled, onHidden, stopSearch, prog) {
-    const fold = self.DSShared.norm;
-    const rows = Array.from(found.values()).filter((r) => r.pass === 0 && r.attachment === true && !r.fallback);
-    let ran = false;
-    for (let k = 0; k < attach.length && k < 4; k++) {
-      const a = attach[k];
-      const t = fold(a.term);
-      const need = rows.filter((r) => !fold([r.from, r.subject, r.preview].join(" ")).includes(t));
-      if (!need.length) continue;
-      await sleep(scaled(900));
+  // Where the words that don't show are: in an email's body, only in an attachment, or in neither. Each answer
+  // comes from Outlook, and only for the emails and words that need one:
+  //   1. NOT body:word lists the few exceptions: an email missing from it matches body:word. One search
+  //      can settle all words at once. The list must show an email known to match (the canary), so an empty or
+  //      failed answer proves nothing.
+  //   2. body:word, when some emails are left. (Outlook matches messages but lists conversations: one can
+  //      be in both lists, so being in the first doesn't prove the word is missing.)
+  //   3. attachment:word (file names), for those still left.
+  // Outlook's body: also finds words inside attached files. So with an attachment, a match counts as the body only
+  // when the preview shows it or a message without attachments matches; the rest is unsure, and is settled by
+  // reading those emails' text (ask.read, the "Open unclear emails to validate" option).
+  async function checkPlaces(jobId, fallbackKql, cancelled, scaled, onHidden, stopSearch, prog) {
+    const ask = await new Promise((res) => {
+      try { chrome.runtime.sendMessage({ type: "placeNeeds", jobId }, (r) => { void chrome.runtime.lastError; res(r || null); }); } catch (e) { res(null); }
+    });
+    if (!ask || !ask.words.length || cancelled()) return false;
+    const scope = "(" + (ask.fallback ? fallbackKql : ask.scope) + ")";
+    if (scope === "()") return false;
+    const has = self.DeepSearch.textHas, q = (s) => "\u201c" + s + "\u201d", share = ask.read ? 0.7 : 1;
+    let ran = false, searches = 0, done = 0;
+    // One search read to the end (or until every email of `want` is listed): the emails listed with their
+    // previews, or null.
+    const search = async (kql, label, phase, want, n) => {
+      const many = n + (n === 1 ? " email" : " emails");
+      await sleep(scaled(500));
       await waitWhileHidden(cancelled, onHidden);
-      if (cancelled()) return ran;
+      if (cancelled()) return null;
       ran = true;
-      showBanner("Deep Search: checking attachments for \u201c" + a.term + "\u201d. Keep this tab visible.", stopSearch);
-      const nA = Math.min(4, attach.length), tA = Date.now();
-      const progA = (sub) => (prog ? prog((k + sub) / nA) : undefined);
-      report(jobId, { phase: "attach", passLabel: a.term, progress: progA(0) });
+      searches++;
+      showBanner("Deep Search: checking if " + label + (phase === "attach" ? " is in an attachment" : " is in the body") + " (" + many + "). Keep this tab visible.", stopSearch);
+      const t0 = Date.now(), part = (sub) => prog(share * (done + sub) / ask.words.length);
+      report(jobId, { phase, passLabel: label.slice(0, 90) + " (" + many + ")", progress: part(0) });
       const before = new Set(findRows().map(rowKey));
-      if (!(await runInOutlook(a.kql))) return ran;
-      const wr = await waitForResults(before, cancelled, null, { retrySubmit: () => runInOutlook(a.kql), onHidden });
-      if (!wr.ok || cancelled()) return ran;
-      if (wr.timedOut && !findRows().length) { dlog("attach.unknown", { term: a.term, why: "no answer" }); report(jobId, { attachDone: { term: a.term, keys: [], unknown: true } }); continue; }
-      const inBody = new Set();
-      let complete = noResultsShown();
-      if (!complete) complete = await readWholeList(inBody, 1500, 60000, 1500, cancelled, scaled, onHidden, () => report(jobId, { progress: progA(0.2 + 0.75 * timeFrac(tA, 10000)) }));
-      if (cancelled()) return ran;
-      if (!complete) { dlog("attach.unknown", { term: a.term, why: "list not read to the end", listed: inBody.size }); report(jobId, { attachDone: { term: a.term, keys: [], unknown: true } }); continue; }
-      const wordRe = new RegExp("(^|[^a-z0-9])" + t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^a-z0-9]|$)");
-      const controls = Array.from(found.values()).filter((r) => r.pass === 0 && !r.fallback && wordRe.test(fold(r.preview)));
-      const missed = controls.filter((r) => !inBody.has(r.key));
-      if (missed.length) { dlog("attach.unknown", { term: a.term, why: "text search missed emails showing the word", controls: controls.length, missed: missed.length }); report(jobId, { attachDone: { term: a.term, keys: [], unknown: true } }); continue; }
-      const hits = need.filter((r) => !inBody.has(r.key)).map((r) => r.key);
-      dlog("attach.done", { term: a.term, inBody: inBody.size, checked: need.length, inAttachment: hits.length });
-      report(jobId, { attachDone: { term: a.term, keys: hits } });
-    }
-    return ran;
-  }
-
-  async function checkWords(jobId, words, scopeKql, passes, found, cancelled, scaled, onHidden, stopSearch, prog) {
-    let ran = false;
-    const rows = Array.from(found.values()).filter((r) => !r.fallback);
-    for (let k = 0; k < words.length && k < 5; k++) {
-      const w = words[k];
-      if (!w || typeof w.kql !== "string" || !w.kql) continue;
-      const shows = self.DeepSearch.makeVisibilityTest([w.kql]);
-      const visible = (r) => shows({ from: r.from, subject: r.subject, preview: r.preview });
-      const proven = (r) => !w.inOr && passes[r.pass] && (!/^any/.test(passes[r.pass].id) || w.must);
-      const need = rows.filter((r) => !visible(r) && !proven(r));
-      if (need.length < 2) continue;
-      await sleep(scaled(600));
-      await waitWhileHidden(cancelled, onHidden);
-      if (cancelled()) return ran;
-      ran = true;
-      showBanner("Deep Search: checking which emails contain \u201c" + w.term + "\u201d. Keep this tab visible.", stopSearch);
-      const nW = Math.min(5, words.length), tW = Date.now();
-      const progW = (sub) => (prog ? prog((k + sub) / nW) : undefined);
-      report(jobId, { phase: "words", passLabel: w.term, progress: progW(0) });
-      const kql = "(" + scopeKql + ") AND " + w.kql;
-      const before = new Set(findRows().map(rowKey));
-      if (!(await runInOutlook(kql))) return ran;
+      if (!(await runInOutlook(kql))) return null;
       const wr = await waitForResults(before, cancelled, null, { retrySubmit: () => runInOutlook(kql), onHidden });
-      if (cancelled()) return ran;
-      if (!wr.ok || (wr.timedOut && !findRows().length)) { dlog("words.unknown", { term: w.term, why: "no answer" }); report(jobId, { wordDone: { term: w.term, confirmed: [], absent: [], unknown: true } }); continue; }
-      const listed = new Set();
-      let complete = noResultsShown() && !findRows().length;
-      if (!complete) complete = await readWholeList(listed, 600, 45000, 1200, cancelled, scaled, onHidden,
-        () => report(jobId, { progress: progW(0.2 + 0.75 * Math.max(timeFrac(tW, 20000), Math.min(1, listed.size / Math.max(1, rows.length)))) }));
-      if (cancelled()) return ran;
-      const confirmed = need.filter((r) => listed.has(r.key)).map((r) => r.key);
-      const controls = rows.filter(visible);
-      const missed = complete ? controls.filter((r) => !listed.has(r.key)).length : 0;
-      const trusted = complete && !missed && (controls.length > 0 || listed.size > 0);
-      const absent = trusted ? need.filter((r) => !listed.has(r.key)).map((r) => r.key) : [];
-      dlog("words.done", { term: w.term, listed: listed.size, complete, checked: need.length, confirmed: confirmed.length, absent: absent.length, controls: controls.length, missed });
-      report(jobId, { wordDone: { term: w.term, confirmed, absent, unknown: !trusted } });
+      // The same list as before counts only if Outlook answered: it may still be the previous search's.
+      if (!wr.ok || cancelled() || (wr.timedOut && !findRows().length) || (wr.unchanged && !wr.answered)) return null;
+      const keys = new Map();
+      if (noResultsShown()) return { keys, complete: true }; // rows shown then are for other words Outlook offers instead
+      const found = () => !!want && want.every((k) => keys.has(k));
+      const into = { add: (k, el) => { keys.set(k, extractRow(el).preview || keys.get(k) || ""); }, get size() { return keys.size; } };
+      // Outlook lists about 1,000 emails at most: a longer list isn't known to be whole.
+      const complete = await readWholeList(into, 900, 60000, 1200, () => cancelled() || found(), scaled, onHidden,
+        () => report(jobId, { progress: part(0.9 * timeFrac(t0, 10000)) }));
+      return cancelled() ? null : { keys, complete: complete || found(), unchanged: !!wr.unchanged };
+    };
+    // The emails of `need` that match for sure, by the exceptions list. Without attachments that is the body.
+    const byExceptions = async (need, canary, cond, label) => {
+      need = need.filter((n) => !n.clip);
+      if (!canary || need.length < 2 || !need.every((n) => n.strict)) return [];
+      const r = await search(scope + " AND (received:" + canary.day + " OR NOT " + cond + ")", label, "words", null, need.length);
+      return r && r.complete && r.keys.has(canary.key) ? need.filter((n) => !r.keys.has(n.key)).map((n) => n.key) : [];
+    };
+    const settled = new Set(), unsure = new Map(); // email -> words found in its body or its file
+    if (ask.words.length > 1) {
+      const rows = new Map();
+      ask.words.forEach((w) => w.need.forEach((n) => rows.set(n.key, { key: n.key, clip: n.clip, strict: n.strict && (rows.get(n.key) || n).strict })));
+      const cond = "(" + ask.words.map((w) => "(subject:" + w.any + " OR body:" + w.any + ")").join(" AND ") + ")";
+      if (cond.length < 1500) (await byExceptions([...rows.values()], ask.canary, cond, ask.words.map((w) => q(w.term)).join(", "))).forEach((k) => settled.add(k));
     }
+    for (const w of ask.words) {
+      if (cancelled()) return ran;
+      const body = new Set(w.need.filter((n) => settled.has(n.key)).map((n) => n.key)), open = new Set();
+      const left = () => w.need.filter((n) => !body.has(n.key) && !open.has(n.key));
+      let attachment = [], none = [], notBody = [];
+      if (left().length) (await byExceptions(left(), w.canary, "body:" + w.any, q(w.term))).forEach((k) => body.add(k));
+      if (left().length && !cancelled()) {
+        const r = await search(scope + " AND body:" + w.any, q(w.term), "words", left().map((n) => n.key), left().length);
+        if (r) left().forEach((n) => { if (r.keys.has(n.key)) (!n.clip || has(r.keys.get(n.key), w.any) ? body : open).add(n.key); });
+        // Emails showing the word in their text must be in a list read to the end, or what it lacks proves nothing.
+        const rest = left().filter((n) => !n.out);
+        let trusted = r && r.complete && w.control.every((k) => r.keys.has(k)), proof = trusted && r.keys.size > 0;
+        // Nothing at all found, and no email known to have it: the same search with a day's emails added must
+        // list that day, or Outlook's empty answer isn't one.
+        if (trusted && !proof && rest.length && !cancelled()) {
+          const p = ask.probe && await search(scope + " AND (received:" + ask.probe.day + " OR body:" + w.any + ")", q(w.term), "words", [ask.probe.key], rest.length);
+          trusted = proof = !!p && p.keys.has(ask.probe.key);
+        }
+        if (open.size && !cancelled()) {
+          const m = await search(scope + " AND body:" + w.any + " AND hasattachments:no", q(w.term), "words", [...open], open.size);
+          // The very same list again may be the one before: then those emails are read instead.
+          if (m && !m.unchanged) [...open].forEach((k) => { if (m.keys.has(k)) { open.delete(k); body.add(k); } });
+        }
+        if (rest.length && trusted && !cancelled()) {
+          const maybe = rest.filter((n) => n.clip || n.strict);
+          const a = maybe.length ? await search(scope + " AND attachment:" + w.any + " AND NOT body:" + w.any, q(w.term), "attach", null, maybe.length) : { keys: new Map(), complete: true };
+          if (cancelled()) return ran;
+          const others = [];
+          rest.forEach((n) => { if (a && a.keys.has(n.key)) attachment.push(n.key); else others.push(n); });
+          // Not in the body for sure; "in neither" needs a full answer about attachments too, and an email whose
+          // step required the word has it somewhere (To or Cc, for instance).
+          const sure = a && a.complete && (proof || a.keys.size);
+          none = others.filter((n) => sure && !n.strict).map((n) => n.key);
+          notBody = others.filter((n) => !sure || n.strict).map((n) => n.key);
+        }
+      }
+      if (cancelled()) return ran;
+      done++;
+      const unknown = w.need.length - body.size - open.size - attachment.length - none.length - notBody.length;
+      dlog("places.done", { term: w.term, asked: w.need.length, body: body.size, unsure: open.size, attachment: attachment.length, none: none.length, notBody: notBody.length, unknown, searches });
+      report(jobId, { placeDone: { id: w.id, body: [...body], unsure: [...open], attachment, none, notBody, unknown, searches } });
+      searches = 0;
+      open.forEach((k) => unsure.set(k, (unsure.get(k) || []).concat(w)));
+    }
+    if (ask.read && unsure.size && !cancelled()) await readUnsure(jobId, scope, unsure, new Set(ask.unread), search, cancelled, scaled, onHidden, stopSearch, (f) => prog(share + (1 - share) * f));
     return ran;
   }
 
-  async function collect(jobId, passes, max, order, attach, probe, words, anyWords) {
+  // Settles the unsure emails by reading their text in Outlook's reading pane, one opening per email for all its
+  // words: a word that isn't in the text is in the attached file. Unread emails stay closed (opening would mark
+  // them as read, and could send a receipt). The text is searched here and forgotten.
+  async function readUnsure(jobId, scope, unsure, unread, search, cancelled, scaled, onHidden, stopSearch, prog) {
+    const todo = new Set([...unsure.keys()].filter((k) => !unread.has(k)));
+    const total = todo.size, found = new Map(); // word -> { body, file }
+    if (!total) return;
+    // Unread emails are told by Outlook's English or French label. In another language none is opened, so that
+    // no email is ever marked as read.
+    if (!/^(en|fr)\b/i.test(document.documentElement.lang || navigator.language)) return;
+    const flush = () => {
+      found.forEach((f, id) => { if (f.body.length || f.file.length) report(jobId, { placeDone: { id, body: f.body, file: f.file, searches: 0 } }); });
+      found.clear();
+    };
+    if (!(await search(scope + " AND hasattachments:yes", "each word", "words", [], total)) || !findRows().length) return;
+    let sc = scrollParent(findRows()[0]);
+    if (sc) { sc.scrollTop = 0; await sleep(scaled(400)); }
+    let read = 0, missed = 0, idle = 0;
+    while (todo.size && idle < 2 && missed < 3 && !cancelled()) {
+      await waitWhileHidden(cancelled, onHidden);
+      const el = findRows().find((r) => todo.has(rowKey(r)));
+      if (!el) {
+        if (!sc) break;
+        const top = sc.scrollTop, last = findRows().map(rowKey).join();
+        sc.scrollTop += Math.max(200, sc.clientHeight * 0.85);
+        await sleep(scaled(700));
+        idle = sc.scrollTop === top && findRows().map(rowKey).join() === last ? idle + 1 : 0;
+        continue;
+      }
+      idle = 0;
+      const key = rowKey(el);
+      todo.delete(key);
+      if (extractRow(el).unread || DOM.maybeUnread(el)) continue;
+      showBanner("Deep Search: opening email " + (read + 1) + " of " + total + " to validate where your words are. Keep this tab visible.", stopSearch);
+      report(jobId, { phase: "read", passLabel: (read + 1) + " of " + total, progress: prog(read / total) });
+      const text = await DOM.readRowText(el, cancelled, missed ? 2000 : 300);
+      // Without a reading pane beside it, the open email replaces the list: go back to it (stopped too), as drawn anew.
+      if (!findRows().length) {
+        window.history.back();
+        if (!(await waitFor(() => findRows().length > 0, 6000))) todo.clear(); // what was read still counts
+        else sc = scrollParent(findRows()[0]);
+      }
+      if (cancelled()) break;
+      read++;
+      if (text == null) missed++; else if (text.partial) {
+        // A conversation with messages left folded: the word found is proof, its absence isn't.
+        unsure.get(key).forEach((w) => {
+          if (!self.DeepSearch.textHas(text.partial, w.any, true)) return;
+          if (!found.has(w.id)) found.set(w.id, { body: [], file: [] });
+          found.get(w.id).body.push(key);
+        });
+      } else {
+        missed = 0;
+        unsure.get(key).forEach((w) => {
+          if (!found.has(w.id)) found.set(w.id, { body: [], file: [] });
+          found.get(w.id)[self.DeepSearch.textHas(text, w.any, true) ? "body" : "file"].push(key);
+        });
+      }
+      if (read % 5 === 0) flush();
+    }
+    if (!cancelled()) flush();
+    dlog("places.read", { asked: unsure.size, unread: unread.size, read, left: todo.size, missed });
+  }
+
+  async function collect(jobId, passes, max, order, probe, places, anyWords) {
     max = max || 300;
     let timeScale = 1;
     try {
@@ -233,7 +331,7 @@
     const stepInfo = (i) => self.DeepSearch.stepOf(passes, order, i);
     let step = 0;
     const groups = self.DeepSearch.stepGroups(passes, order);
-    const units = Math.max(1, groups.length + (Array.isArray(words) && words.length ? 1 : 0) + (Array.isArray(attach) && attach.length ? 1 : 0));
+    const units = Math.max(1, groups.length + (places ? 1 : 0));
     let lastPct = 0;
     const unitPct = (u) => (lastPct = Math.max(lastPct, Math.round(8 + 88 * Math.min(1, Math.max(0, u) / units))));
     const pct = (i, frac) => {
@@ -263,6 +361,7 @@
     setActiveFavicon(true);
     closePanel();
     showBanner("Deep Search is using this tab. Keep it visible. Results will open when done.", stopSearch);
+    DOM.resetScope();
     const box0 = findSearchInput();
     const startedInFolder = !/\/search\b/i.test(location.pathname) && !inSearchMode() && !(box0 && String(box0.value || "").trim());
     let searchEntered = !startedInFolder;
@@ -280,7 +379,7 @@
       const v = await new Promise((res) => chrome.storage.local.get("dupStopAfter", (x) => res(Number(x && x.dupStopAfter))));
       if (v > 0) { DUP_STOP = v; dupStopCustom = true; }
     } catch (e) { /* default */ }
-    let best = null, lastQuery = "";
+    let best = null, lastQuery = "", fallbackKql = "";
     const lists = [];
 
     let quickDone = false;
@@ -364,6 +463,7 @@
             .map((x) => x.trim()).filter((x) => x.length > 3 && x.length < 160 && /r[ée]sultat|trouv|aucun|result|found|nothing|essay|try|search|recherch/i.test(x)).slice(0, 12) });
         if (!wr.ok) return;
         const corrected = self.DeepSearch.outlookCorrection(listAreaText());
+        if (DOM.searchedIn()) report(jobId, { searchedIn: DOM.searchedIn().slice(0, 80) });
         if (corrected) { dlog("pass.corrected", { i, corrected }); report(jobId, { outlookCorrected: corrected.slice(0, 120) }); }
         if (!wr.unchanged || /\/search\b/i.test(location.pathname)) searchEntered = true;
         if (needFreshList && wr.unchanged && !/\/search\b/i.test(location.pathname)) {
@@ -473,6 +573,7 @@
           if (!wr2.ok || cancelled()) return;
           if (!noResultsShown()) {
             fallbacks.push(fb.i);
+            fallbackKql = fb.plain;
             report(jobId, { fallbacks: fallbacks.slice() });
             const fbBatch = [];
             const fbGrab = () => findRows().forEach((r) => {
@@ -504,13 +605,8 @@
       }
       if (cancelled()) return;
 
-      if (Array.isArray(words) && words.length && found.size && !quickDone) {
-        const scope = lists.filter((x) => passes[x.i] && passes[x.i].id !== "slice").sort((a, b) => order.indexOf(b.i) - order.indexOf(a.i))[0];
-        if (scope && await checkWords(jobId, words, passes[scope.i].kql, passes, found, cancelled, scaled, onHidden, stopSearch, (f) => unitPct(groups.length + f))) lastQuery = "";
-        if (cancelled()) return;
-      }
-      if (Array.isArray(attach) && attach.length && found.size) {
-        if (await checkAttachments(jobId, attach, found, cancelled, scaled, onHidden, stopSearch, (f) => unitPct(units - 1 + f))) lastQuery = "";
+      if (places) {
+        if (await checkPlaces(jobId, fallbackKql, cancelled, scaled, onHidden, stopSearch, (f) => unitPct(groups.length + f))) lastQuery = "";
         if (cancelled()) return;
       }
       activeJob = null;
@@ -556,14 +652,15 @@
       const address = myAddress();
       // Outlook draws its folder pane a moment after its search box and list: worth waiting for only then,
       // and not again for a pane that stays hidden.
-      sendResponse({ ok: true, hasSearch: !!findSearchInput(), hasRows: findRows().length > 0, address, pageId: PAGE_ID,
-        addressPending: !address && performance.now() < 20000 && addressAsks++ < 4 });
+      const hasSearch = !!findSearchInput();
+      sendResponse({ ok: true, hasSearch, hasRows: findRows().length > 0, address, pageId: PAGE_ID,
+        addressPending: !address && performance.now() < 30000 && (!hasSearch || addressAsks++ < 4) });
       return;
     }
     if (msg.type === "collect") {
       const passes = msg.passes || [{ id: "all", label: "Search", kql: msg.kql }];
-      collect(msg.jobId, passes, msg.max, msg.order, msg.attach, msg.probe && typeof msg.probe === "object" && typeof msg.probe.kql === "string" ? { kql: msg.probe.kql, since: Number(msg.probe.since) || 0 } : null,
-        Array.isArray(msg.words) ? msg.words.filter((w) => w && typeof w.term === "string" && typeof w.kql === "string").slice(0, 5).map((w) => ({ term: w.term, kql: w.kql, inOr: !!w.inOr, must: !!w.must })) : [], !!msg.anyWords);
+      collect(msg.jobId, passes, msg.max, msg.order, msg.probe && typeof msg.probe === "object" && typeof msg.probe.kql === "string" ? { kql: msg.probe.kql, since: Number(msg.probe.since) || 0 } : null,
+        !!msg.places, !!msg.anyWords);
       sendResponse({ ok: true });
       return;
     }

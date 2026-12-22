@@ -58,7 +58,12 @@ async function test(name, fn) {
     assert.strictEqual(await read("Non lu R\u00e9duit Contient des pi\u00e8ces jointes Avec indicateur Marie Tremblay Sujet", L), "111");
     assert.strictEqual(await read("Unread Flagged Someone Else unread", L), "110"); // sender written differently
     assert.strictEqual(await read("Someone Else flagged unread", L), "000");
+    assert.strictEqual(await read("Alex Morgan Payment flagged for Bob 10:42", ["Bob", "Payment flagged for Bob", "10:42"]), "000"); // sent items
     assert.strictEqual(await read("Selected Non lus Someone Else flagged", L), "100");
+    assert.strictEqual(await p.evaluate(() => {
+      document.body.innerHTML = '<div id="primaryMailboxRoot_1"><span>Jane.Doe@Example.com</span><span>12</span></div>';
+      return window.DSOutlookDom.myAddress();
+    }), "jane.doe@example.com", "without the unread count");
     // Lists not grouped by conversation: several emails share a conversation ID and none is lost.
     const keysOf = (rows) => p.evaluate((rows) => {
       const el = window.DSShared.el;

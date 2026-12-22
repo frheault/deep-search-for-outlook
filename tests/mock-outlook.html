@@ -16,8 +16,10 @@ for(let k=0;k<300;k++){const d=new Date(now.getTime()-k*3.6*864e5); mail.push({i
 const fmt=d=>(d.getMonth()+1)+'/'+d.getDate()+'/'+d.getFullYear();
 let all=[],shown=0;
 function row(i){const m=all[i];const el=document.createElement('div');el.setAttribute('role','option');el.setAttribute('data-convid','C'+m.id);el.setAttribute('data-folder',m.folder||'Inbox');el.style.cssText='padding:8px 12px;border-bottom:1px solid #eee';
- el.innerHTML=(m.id%4===1?'<div>'+m.f.split(' ').map(w=>w[0]).join('')+'</div>':'')+(m.id%8===1?'<div>Externe</div>':'')+(m.id%12===0?'<div>Non lu</div>':'')+'<div>'+m.f+'</div><div>'+m.s+'</div><div><span title="'+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][m.d.getDay()]+' '+fmt(m.d)+' 9:30 AM">'+fmt(m.d)+'</span></div><div>'+m.p+'</div>';
- el.onclick=()=>{reading.textContent='OPENED: '+m.s};return el;}
+ if(m.u)el.setAttribute('aria-label','Non lu '+(m.a||m.c?'Comporte des pièces jointes ':'')+m.f+' '+m.s+' '+m.p);
+ el.innerHTML=(m.id%4===1?'<div>'+m.f.split(' ').map(w=>w[0]).join('')+'</div>':'')+(m.id%8===1?'<div>Externe</div>':'')+(m.a||m.c?'<i data-icon-name="Attach"></i>':'')+(m.u||m.id%12===0&&m.id<1000?'<div>Non lu</div>':'')+'<div>'+m.f+'</div><div>'+m.s+'</div><div><span title="'+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][m.d.getDay()]+' '+fmt(m.d)+' 9:30 AM">'+fmt(m.d)+'</span></div><div>'+m.p+'</div>';
+ el.onclick=()=>{reading.textContent='OPENED: '+m.s;window.opened=(window.opened||[]).concat(m.s);lb.querySelectorAll('[aria-selected=true]').forEach(x=>x.setAttribute('aria-selected','false'));el.setAttribute('aria-selected','true');if(window.noPane){const kept=[...lb.children];lb.replaceChildren();history.pushState({},'');window.onpopstate=()=>{window.onpopstate=null;window.backs=(window.backs||0)+1;reading.textContent='';setTimeout(()=>lb.replaceChildren(...kept),200);};}
+  setTimeout(()=>{const b=document.createElement('div');b.id='UniqueMessageBody_'+m.id;(m.p+' '+(m.b||'')).split('|').forEach(x=>{const d=document.createElement('div');d.textContent=x;b.appendChild(d);});reading.appendChild(b);},150)};return el;}
 function more(){const n=Math.min(all.length,shown+20);for(let i=shown;i<n;i++)lb.appendChild(row(i));shown=n;}
 const inp=document.getElementById('topSearchInput');window.queries=[];
 inp.addEventListener('keydown',e=>{if(e.key==='Enter')runSearch();});
@@ -26,17 +28,31 @@ inp.addEventListener('keydown',e=>{if(e.key==='Enter')runSearch();});
 window.addSlowSearchButton=()=>{let loaded=false;const b=document.createElement('button');b.id='mockSearchBtn';b.setAttribute('aria-label','Search');b.textContent='Go';
  b.onclick=()=>{if(loaded)return runSearch();loaded=true;fetch('/owa-search-chunk.js').catch(()=>{});setTimeout(runSearch,1500);};inp.parentElement.appendChild(b);};
 window.removeSearchButton=()=>{const b=document.getElementById('mockSearchBtn');if(b)b.remove();};
-function runSearch(){let q=inp.value;window.queries.push(q);lb.innerHTML='';shown=0;none.hidden=true;
+function runSearch(){let q=inp.value;window.queries.push(q);all=[];lb.innerHTML='';shown=0;none.hidden=true;
  fetch('/searchservice/api/v2/query?n='+window.queries.length,{method:'POST',body:'{}'}).catch(()=>{});   // like Outlook's search request (the tests answer it after 0.7 s)
  setTimeout(()=>{
   let from=null,to=null;
   q=q.replace(/received>=(\d{4}-\d{2}-\d{2})/g,(m,a)=>{from=new Date(a);return ''}).replace(/received<(\d{4}-\d{2}-\d{2})/g,(m,a)=>{to=new Date(a);return ''});
+  if(/\b(body|attachment|hasattachments|NOT)\b/.test(q)){all=mail.filter(kql(q));if(!all.length){none.hidden=false;return;}more();return;}
   if(/category:/.test(q)){all=[];none.hidden=false;return;}   // this mock ignores category: and finds nothing
   const toks=(q.toLowerCase().match(/[a-z0-9]+/g)||[]).filter(t=>!['and','or','not','received','subject','from','to'].includes(t));
   const any=/ OR /.test(q);
-  all=mail.filter(m=>{if(from&&m.d<from)return false;if(to&&m.d>=to)return false;const w=(m.s+' '+m.p+' '+m.f).toLowerCase().split(/[^a-z0-9]+/);
+  all=mail.filter(m=>{if(from&&m.d<from)return false;if(to&&m.d>=to)return false;const w=(m.s+' '+m.p+' '+m.f+' '+(m.b||'')+' '+(m.a||'')+' '+(m.c||'')).toLowerCase().split(/[^a-z0-9]+/);
     const hit=t=>w.some(x=>x.startsWith(t));return any?toks.some(hit):toks.every(hit);}).slice(0,40);   // 40 = this mock's result limit
   if(!all.length){none.hidden=false;return;} more();},800);}
+// Searches with body:, attachment: or NOT are read properly: b = body below the preview, a = attachment name,
+// noPane: an open email replaces the list until Back. c = words inside the attached file (found by body:, as Outlook does), u = unread.
+function kql(q){const t=q.match(/[a-z]+:(?=["(])|"[^"]*"|[()]|[^\s()]+/gi)||[];let i=0;const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+ const text={body:m=>m.p+' '+(m.b||'')+' '+(m.c||''),attachment:m=>m.a||'',subject:m=>m.s,from:m=>m.f},any=m=>[m.s,m.p,m.f,m.b||'',m.a||'',m.c||''].join(' ');
+ const or=f=>{const xs=[and(f)];while(t[i]==='OR'){i++;xs.push(and(f));}return m=>xs.some(x=>x(m));};
+ const and=f=>{const xs=[not(f)];while(i<t.length&&t[i]!==')'&&t[i]!=='OR'){if(t[i]==='AND')i++;xs.push(not(f));}return m=>xs.every(x=>x(m));};
+ const not=f=>{if(t[i]==='NOT'){i++;const x=not(f);return m=>!x(m);}return one(f);};
+ const one=f=>{let w=t[i++];if(w==='('){const x=or(f);i++;return x;}const c=w.match(/^([a-z]+):(.*)$/i);if(c&&!c[2])return one(c[1]);
+  if(c){if(c[1]==='hasattachments')return m=>(c[2]==='yes')===!!(m.a||m.c);if(c[1]==='received')return m=>ymd(m.d)===c[2];f=c[1];w=c[2];}
+  const exact=w[0]==='"',ws=w.toLowerCase().replace(/["*]/g,'').split(/[^a-z0-9]+/).filter(Boolean);
+  return m=>{const have=(text[f]||any)(m).toLowerCase().split(/[^a-z0-9]+/);return ws.every(x=>have.some(h=>exact?h===x:h.startsWith(x)));};};
+ return or(null);}
+window.addPlaced=(list)=>list.forEach((x,k)=>mail.push({id:2000+mail.length,f:'Zoe Quill',s:x.s,p:x.p||'see below',b:x.b,a:x.a,c:x.c,u:x.u,d:new Date(now.getTime()-(k+1)*864e5)}));
 window.addMail=(subject)=>{mail.unshift({id:1000+mail.length,f:'New Sender',s:subject,p:'Fresh budget numbers',d:new Date(now.getTime()+36e5*(mail.length-299))});};
 document.getElementById('list').addEventListener('scroll',e=>{const l=e.target;if(l.scrollTop+l.clientHeight>=l.scrollHeight-50)setTimeout(more,300);});
 </script></body></html>

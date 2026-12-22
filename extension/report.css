@@ -111,6 +111,10 @@ mark.k-fix { background: var(--ds-hl-fix); }
 .hit.miss { border: 1px dashed var(--ds-stroke1); color: var(--ds-fg3); }
 .hit.inmail { border: 1px solid var(--ds-stroke1); color: var(--ds-fg2); }
 .hit.notin { border: 1px dashed var(--ds-stroke1); color: var(--ds-fg3); text-decoration: line-through; }
+.hit-at { margin-left: 4px; padding-left: 4px; border-left: 1px solid currentColor; font-size: .9em; opacity: .75; white-space: nowrap; }
+.hit-t { overflow: hidden; text-overflow: ellipsis; }
+.hit.notin { text-decoration: none; }
+.hit.notin .hit-t { text-decoration: line-through; }
 .hit.attach { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--ds-stroke1); color: var(--ds-fg2); }
 .hit.attach .ic, .hit.miss.clip .ic, .hit.cat .ic { width: 12px; height: 12px; }
 .hit.cat { gap: 3px; border: 1px solid var(--ds-stroke1); color: var(--ds-fg2); max-width: 140px; }

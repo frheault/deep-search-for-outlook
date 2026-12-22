@@ -111,19 +111,16 @@
   async function rememberRows(rows) {
     if (!rows.length) return;
     const put = {};
-    // Which of your words Outlook confirmed are (or aren't) in an email is a fact about that email:
-    // kept with it (memory only, like the rest of the row), and merged with what earlier searches found.
+    // Where Outlook said a word is (placed: question -> body, attachment or neither) is a fact about that
+    // email: kept with it (memory only, like the rest of the row) as long as the email looks the same.
     const prev = await getMany("session", rows.filter((r) => r.hk).map((r) => ROW + r.hk));
-    const union = (a, b) => { const u = Array.from(new Set((a || []).concat(b || []))); return u.length ? u.slice(0, 40) : undefined; };
     rows.forEach((r) => {
       if (!r.hk) return;
       const old = prev[ROW + r.hk] || {};
-      // The newer answer wins both ways: a word now confirmed absent leaves wordsIn, and the reverse.
-      const wordsIn = union((old.wordsIn || []).filter((w) => !(r.wordsOut || []).includes(w)), r.wordsIn);
-      const wordsOut = union((old.wordsOut || []).filter((w) => !(r.wordsIn || []).includes(w)), r.wordsOut);
+      const placed = Object.entries(Object.assign({}, old.ts === (r.ts || null) && old.preview === r.preview ? old.placed : null, r.placed)).slice(-40);
       put[ROW + r.hk] = { key: r.key, hk: r.hk, from: r.from, subject: r.subject, preview: r.preview, date: r.date,
         ts: r.ts || null, text: r.text, folder: r.folder || "", unread: r.unread, attachment: r.attachment, flagged: r.flagged, important: r.important,
-        wordsIn, wordsOut };
+        placed: placed.length ? Object.fromEntries(placed) : undefined };
     });
     const { [ROW_LRU]: lru = [] } = await chrome.storage.session.get(ROW_LRU);
     const added = Object.keys(put).map((k) => k.slice(ROW.length));
@@ -334,7 +331,7 @@
     return run;
   };
 
-  root.DSCache = { h, addressHash, mailboxId, prepare, recordPass: serial(recordPass), rememberRows: serial(rememberRows),
+  root.DSCache = { h, rowsFor, addressHash, mailboxId, prepare, recordPass: serial(recordPass), rememberRows: serial(rememberRows),
     prune: serial(prune), clear: serial(clear), stats, getHistory, recordHistory: serial(recordHistory), getSaved,
     toggleSaved: serial(toggleSaved), shrinkRows: serial(shrinkRows) };
 })(typeof self !== "undefined" ? self : globalThis);

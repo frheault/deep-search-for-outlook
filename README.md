@@ -3,6 +3,7 @@
 [![Available in the Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-Install-4285F4?logo=google-chrome&logoColor=white)](https://chromewebstore.google.com/detail/deep-search-for-outlook/hlkchodfdpagbngfloldplecdpbkepii)
 [![Chrome Web Store Version](https://img.shields.io/chrome-web-store/v/hlkchodfdpagbngfloldplecdpbkepii)](https://chromewebstore.google.com/detail/deep-search-for-outlook/hlkchodfdpagbngfloldplecdpbkepii)
 [![Available in Microsoft Edge Add-ons](https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?logo=microsoft-edge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/deep-search-for-outlook/kobgnfaabopjjfbbliddkikpenfcbami)
+[![Available in Firefox Add-ons](https://img.shields.io/badge/Firefox%20Add--ons-Install-FF7139?logo=firefox-browser&logoColor=white)](https://addons.mozilla.org/en-CA/firefox/addon/deep-search-for-outlook/)
 [![CI](https://github.com/frheault/deep-search-for-ms365/actions/workflows/ci.yml/badge.svg)](https://github.com/frheault/deep-search-for-ms365/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/frheault/deep-search-for-ms365)](LICENSE)
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-blue)
@@ -15,6 +16,8 @@ Chrome, Edge and Firefox extension for searching Outlook on the web (Microsoft 3
 
 Outlook search requires exact prefixes, prioritizes "Top results" over date order, and caps results near 1,000 per query. This extension runs a sequence of paced searches in your open Outlook tab (strictest pass first) and displays combined, scored results in a panel docked at the bottom of that tab (with a pop-out button to open in a full tab). Everything runs locally in your browser with no external server. This extension was developed with AI (Claude Opus 5.5 and Gemini Neon). Behaviors, edge cases, and general usage were manually tested on Chrome, Firefox, Edge.
 
+> **Languages:** Developed by a Canadian, for Outlook and emails in **English and French** only. With other languages, regions or date formats, results may differ.
+
 > Not affiliated with or endorsed by Microsoft. Outlook and Microsoft 365 are trademarks of Microsoft Corporation.
 
 ## Features
@@ -26,7 +29,7 @@ Outlook search requires exact prefixes, prioritizes "Top results" over date orde
 - **Live-filtered search history**: past searches are encrypted locally (AES-GCM), sorted by most recently used, and filtered as you type in form fields (open `More options` to see them).
 - **One search at a time**: while searching, the Outlook tab shows a status banner with a Stop button and a temporary magnifying glass favicon. Starting a new search, or closing the results panel, cancels the one still running; finished passes stay remembered. An identical finished search is simply shown again.
 - **Results panel**: results open as a resizable, collapsible panel at the bottom of the Outlook tab (with a pop-out button to open in a standalone tab, and automatic tab fallback if Outlook blocks framing), so Outlook stays visible while it searches. Emails open from the results once the search has finished.
-- **Ranked results**: a 0-100 score per email built from match kind (exact, did-you-mean, other form, same root, part of a word, typo), whether each word is surely in the email and where (subject, text, attachment), how many of your words it has, how close together, and how often. After the search, one extra search per word (up to 5) asks Outlook which emails contain the words that don't show, so the top results say exactly why they rank there. See [Scoring](docs/USAGE.md#how-results-are-scored).
+- **Ranked results**: a 0-100 score per email built from match kind (exact, did-you-mean, other form, same root, part of a word, typo), whether each word is surely in the email and where (subject, text, attachment), how many of your words it has, how close together, and how often. After the search, a few extra searches per word (up to 8 words) ask Outlook where the words that don't show are, and unclear emails you have already read are opened to check, so each result says why it ranks there. See [Scoring](docs/USAGE.md#how-results-are-scored).
 - **Fuzzy matching toggle**: turn off typo, synonym and word-form passes for an exact-only search; Refresh, Retry and saved searches keep the setting.
 - **Grouped cards view**: Outlook-native email cards grouped by score band, year, folder, or flat list; sortable by score, date, hits, sender, or subject; Filters popover (attachment, unread, flagged, important, folder, and term toggles); fuzzy filter (`/`), hover score rationale tooltip, CSV export with formula-injection escaping, and bottom summary line (`X results found over Y searches covering Z emails (U were cached) in W seconds`).
 
@@ -34,7 +37,8 @@ Outlook search requires exact prefixes, prioritizes "Top results" over date orde
 
 - **Chrome**: Install from the [Chrome Web Store](https://chromewebstore.google.com/detail/deep-search-for-outlook/hlkchodfdpagbngfloldplecdpbkepii).
 - **Edge**: Install from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/deep-search-for-outlook/kobgnfaabopjjfbbliddkikpenfcbami).
-- **Firefox / manual install**: See [Local installation](#local-installation) below.
+- **Firefox**: Install from [Firefox Add-ons](https://addons.mozilla.org/en-CA/firefox/addon/deep-search-for-outlook/).
+- **Manual install**: See [Local installation](#local-installation) below.
 
 ## Local installation
 
@@ -55,7 +59,8 @@ npm run lint                # ESLint (also run in CI)
 npm run test:smoke          # page smoke tests in headless Chromium
 npm run test:e2e            # end-to-end tests against mock Outlook (about 6-8 min)
 npm run test:dock           # bottom panel, cancel, Stop and frame-fallback tests
-npm run test:all            # all four
+npm run test:places         # body or attachment: where each word is, and what is left out
+npm run test:all            # all five
 npm run build               # release: dist/deep-search-for-ms365-<version>.zip and -firefox.zip
 npm run build:debug         # testing only: adds the debug logger, writes dist/unpacked/chrome-debug
 ```
@@ -69,8 +74,8 @@ Repository layout: `extension/` (the extension), `tests/` (unit, smoke, end-to-e
 - Reads Outlook's visible result list DOM. If Microsoft changes that markup, selectors in `extension/outlook-dom.js` may need updating.
 - **Tip: show more of each email.** Outlook has its own layout setting for the message preview (Settings → Mail → Layout; wording varies by version): set it to 2 lines instead of 1. Deep Search reads the preview text Outlook shows in its list, so a longer preview gives it more text to match and score, which can surface more results.
 - Previews show only the excerpt (about 200 characters) Outlook provides in its result list, never the full email body; open the email in Outlook to read it all.
-- Scores use sender, subject, and preview text, plus what Outlook's own searches prove: a word the step that found an email requires, or that a word check confirmed, counts as in the email even when it doesn't show. The extension never opens emails or reads attachments; a word that may or may not be there counts for little (marked `word?`).
-- Search boxes and buttons are found by English and French labels; other Outlook languages may need selector updates.
+- Scores use sender, subject, and preview text, plus what Outlook's own searches prove: for a word that doesn't show, whether its body or attachment search lists the email. With **Open unclear emails to validate** on (the default), already-read emails with an attachment are opened in your Outlook tab when only their text can tell whether a word is in the body or in the attached file; the text is not kept. Attachments are never opened or downloaded; a word that could not be checked counts for little and says so.
+- English and French only: search boxes, buttons, dates and email states are found by their labels in these two languages, and word forms, typos and synonyms follow them. Elsewhere, results may differ or be incomplete.
 - Folder filtering runs client-side on the folder label exposed by each Outlook result row.
 
 ## Support

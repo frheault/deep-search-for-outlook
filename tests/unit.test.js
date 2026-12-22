@@ -82,6 +82,11 @@ test("category and attachment name: commas or OR = either, AND = both, -name = n
   assert.strictEqual(D.formToQuery({ attachName: "report.xlsx AND budget 2026.pdf" }), '(attachment:report.xlsx AND attachment:"budget 2026.pdf")');
   assert.strictEqual(D.formToQuery({ must: "budget", attachName: "a.pdf OR b.pdf" }), "+budget AND (attachment:a.pdf OR attachment:b.pdf)");
 });
+test("look in attachment names, and extensions are exact", () => {
+  assert.strictEqual(D.formToQuery({ must: "budget report", where: "attachment" }), "+attachment:budget +attachment:report");
+  assert.strictEqual(D.formToQuery({ attachName: "*.pdf, .docx" }), '(attachment:".pdf" OR attachment:".docx")');
+  assert.ok(D.buildPasses(D.formToQuery({ must: "budget", attachName: ".pdf" }), {}).every((p) => !/odf|pdfs/.test(p.kql)));
+});
 test("cc, category, attachment name, importance", () => {
   assert.strictEqual(D.formToQuery({ must: "budget", cc: "alice", category: "Finance", attachName: "report.xlsx", important: true }),
     "+budget cc:alice category:Finance attachment:report.xlsx importance:high");
@@ -421,11 +426,11 @@ test("formToQuery preserves quoted phrases and strips redundant +/- in Must, Any
   assert.strictEqual(D.formToQuery({ any: '"q3 budget" "q4 budget"' }), '("q3 budget" OR "q4 budget")');
   assert.strictEqual(D.formToQuery({ exclude: '"out of office" -draft' }), '-"out of office" -draft');
 });
-test("hasExcluded is field-aware, uses word-prefix matching, and ignores scoped negations", () => {
-  const info = S.extractTerms("+recobundle AND (to:francois OR to:maxime) -elef");
+test("hasExcluded is field-aware, uses whole words (or starts with *), and ignores scoped negations", () => {
+  const info = S.extractTerms("+recobundle AND (to:francois OR to:maxime) -elef*");
   assert.strictEqual(S.hasExcluded({ subject: "Recobundle", from: "Maxime", preview: "Eleftherios wrote..." }, info), true);
   assert.strictEqual(S.hasExcluded({ subject: "Recobundle", from: "Maxime", preview: "Updated results" }, info), false);
-  // Word-prefix only: -art must not match "Martin", "Quarterly", or "Department"
+  // -art must not match "Martin", "Quarterly", or "Department"
   const infoSub = S.extractTerms("budget -art");
   assert.strictEqual(S.hasExcluded({ subject: "Quarterly budget", from: "Martin", preview: "Department part 1" }, infoSub), false);
   assert.strictEqual(S.hasExcluded({ subject: "Art budget", from: "Martin", preview: "Article review" }, infoSub), true);
@@ -675,45 +680,51 @@ test("a same-root match counts less the further the email's word goes", () => {
   assert.strictEqual(S.scoreRow({ from: "x", subject: "atlanta notes", preview: "" }, q, "forms").hits[0].kind, null);
 });
 
-test("one search per word family: forms and typos together, only plain words", () => {
-  const f = D.wordFamilies('"docker" trk subject:(a OR b) -cv (tractography OR tractographie)', {}, {});
-  assert.deepStrictEqual(f.map((x) => x.term), ["trk", "tractography", "tractographie"]);
-  assert.ok(f.every((x) => !/ AND /.test(x.kql)), "one OR group per word");
-  assert.deepStrictEqual(f.map((x) => x.inOr), [false, true, true]);
-  const b = D.wordFamilies("budjet", {}, {})[0];
-  assert.ok(/\bbudget\b/.test(b.kql) && /budjets/.test(b.kql), "typos and forms in the same search: " + b.kql);
-  assert.strictEqual(D.wordFamilies("budjet", {}, { fuzzy: false })[0].kql, "budjet");
-  assert.strictEqual(D.wordFamilies('"bradipho" -git', {}, {}).length, 0, "quoted words and exclusions are not checked");
+test("the words to place in body or attachment: quoted ones exactly, plain ones with forms and typos", () => {
+  const f = D.placeChecks('"docker" trk subject:(a OR b) from:marie -cv (tractography OR tractographie) +git', {}, {});
+  assert.deepStrictEqual(f.map((x) => x.id), ["git", '"docker"', "trk", "tractography", "tractographie"], "required first; no fields, no exclusions");
+  assert.deepStrictEqual(f.map((x) => x.inOr), [false, false, false, true, true]);
+  assert.strictEqual(f[1].any, '"docker"');
+  const b = D.placeChecks("budjet", {}, {})[0], strict = D.placeChecks("budjet", {}, { fuzzy: false })[0];
+  assert.ok(/\bbudget\b/.test(b.any) && /budjets/.test(b.any), "typos and forms in the same search: " + b.any);
+  assert.strictEqual(strict.any, "budjet");
+  assert.notStrictEqual(b.sig, strict.sig, "answers are only reused for the same question");
+  assert.strictEqual(D.placeChecks("INV-2024-0457", {}).length, 1);
+  // Synonyms that are words of the search themselves: "forecast" in the body is not "budget".
+  const [bud, fc] = D.placeChecks("budget forecast", {});
+  assert.ok(/estimate/.test(bud.any) && !/\bforecasts?\b/.test(bud.any) && !/\bbudgets?\b/.test(fc.any), bud.any + " | " + fc.any);
+  assert.ok(/\bforecast\b/.test(D.placeChecks("budget", {})[0].any));
 });
 test("a word that doesn't show: proven in the email > unknown > proven absent", () => {
   const info = S.extractTerms("docker trk");
   const row = { from: "x", subject: "docker setup", preview: "hello" };
   const sc = (extra, pass) => S.scoreRow(Object.assign({}, row, extra), info, pass);
-  const byExact = sc({}, "exact"), unknown = sc({}, "any"), checked = sc({ wordsIn: ["trk"] }, "any"), absent = sc({ wordsOut: ["trk"] }, "any");
+  const byExact = sc({}, "exact"), unknown = sc({}, "any"), checked = sc({ places: { trk: "body" } }, "any"), absent = sc({ places: { trk: "none" } }, "any");
   assert.ok(byExact.score > unknown.score, "the exact step requires trk: " + byExact.score + " > " + unknown.score);
   assert.ok(checked.score > unknown.score && unknown.score > absent.score, [checked.score, unknown.score, absent.score].join(" > "));
-  assert.strictEqual(byExact.hits.find((h) => h.term === "trk").inEmail, "exact");
-  assert.strictEqual(checked.hits.find((h) => h.term === "trk").inEmail, "check");
-  assert.ok(absent.hits.find((h) => h.term === "trk").notInEmail);
+  assert.strictEqual(byExact.hits.find((h) => h.term === "trk").place, "step");
+  assert.strictEqual(checked.hits.find((h) => h.term === "trk").place, "body");
+  assert.strictEqual(absent.hits.find((h) => h.term === "trk").place, "none");
   // the step proves it less when looser
   assert.ok(sc({}, "exact").score > sc({}, "forms").score && sc({}, "forms").score > sc({}, "typos").score);
-  // OR alternatives: the step doesn't say which one, so no proof
+  // OR alternatives: the step requires one, without saying which
   const orInfo = S.extractTerms("docker (trk OR tck)");
-  assert.ok(!S.scoreRow(row, orInfo, "exact").hits.some((h) => h.inEmail));
+  assert.deepStrictEqual(S.scoreRow(row, orInfo, "exact").hits.map((h) => h.place || null), [null, "either", "either"]);
+  assert.ok(!S.scoreRow(row, orInfo, "any").hits.some((h) => h.place));
   // the plain-word retry (filters not applied) proves nothing
-  assert.ok(!sc({ fallback: true }, "exact").hits.some((h) => h.inEmail));
+  assert.ok(!sc({ fallback: true }, "exact").hits.some((h) => h.place));
 });
-test("quoted words: exact-only, weight 2, proven by the step that found the email, never by word checks", () => {
+test("quoted words: exact-only, weight 2, required by every strict step until Outlook says where they are", () => {
   const info = S.extractTerms('"bradipho" docker');
   const row = { from: "x", subject: "docker notes", preview: "" };
   ["quoted", "exact", "forms", "typos"].forEach((p) => {
-    const a = S.scoreRow(row, info, p), b = S.scoreRow(Object.assign({}, row, { wordsIn: ["bradipho"], wordsOut: ["bradipho"] }), info, p);
-    assert.strictEqual(a.score, b.score, p);
-    const h = a.hits.find((x) => x.phrase);
-    assert.ok(h && h.inEmail === p && !h.notInEmail, p); // searched exactly in every step
+    const at = (k) => S.scoreRow(Object.assign({}, row, k ? { places: { '"bradipho"': k } } : {}), info, p);
+    assert.strictEqual(at().hits.find((x) => x.phrase).place, "step", p);
+    assert.ok(at("body").score > at("attachment").score && at("attachment").score > at("none").score, p);
+    assert.strictEqual(S.scoreRow(Object.assign({ places: { bradipho: "body" } }, row), info, p).hits.find((x) => x.phrase).place, "step", "the plain word says nothing of the quoted one");
   });
   const anyRow = S.scoreRow(row, info, "any").hits.find((x) => x.phrase);
-  assert.ok(!anyRow.inEmail, "'any of your words' may have dropped it");
+  assert.ok(!anyRow.place, "'any of your words' may have dropped it");
   assert.strictEqual(S.scoreRow({ from: "x", subject: "bradiphos", preview: "" }, info, "any").hits.find((x) => x.phrase).kind, null, "no forms");
   // Weight 2: the quoted word missing costs twice what the plain word missing costs.
   const noQuoted = S.scoreRow({ from: "x", subject: "docker", preview: "" }, info, "any").score;
@@ -727,7 +738,7 @@ test("a word surely in the email scores like a visible one: subject > body > att
   const preview = sc({ subject: "notes", preview: "tractography atlas" });
   const hidden = sc({ subject: "notes", preview: "see below" });            // the exact step requires both
   const clip = sc({ subject: "notes", preview: "see below", attachment: true });
-  const checked = sc({ subject: "notes", preview: "see below", wordsIn: ["tractography", "atlas"] }, "any");
+  const checked = sc({ subject: "notes", preview: "see below", places: { tractography: "body", atlas: "body" } }, "any");
   const unsure = sc({ subject: "notes", preview: "see below" }, "any");
   assert.ok(subject > preview && preview > clip && hidden > clip, [subject, preview, hidden, clip].join(" "));
   assert.ok(preview - hidden <= 8, "preview " + preview + " ~ proven body " + hidden + " (only the words-close-together bonus differs)");
@@ -756,7 +767,7 @@ test("a required group keeps 'any of your words' running (not a suggestion)", ()
 test("a word check proves the plain word of a quoted-or-plain OR group", () => {
   const info = S.extractTerms('"annual review" OR budget');
   const row = { from: "x", subject: "notes", preview: "x" };
-  assert.ok(S.scoreRow(Object.assign({ wordsIn: ["budget"] }, row), info, "any").score > S.scoreRow(row, info, "any").score + 30);
+  assert.ok(S.scoreRow(Object.assign({ places: { budget: "body" } }, row), info, "any").score > S.scoreRow(row, info, "any").score + 30);
 });
 test("the typos step proves a likely typo, not the 'did you mean' word", () => {
   const info = S.extractTerms("bugdet", {}, [{ word: "bugdet", fix: "budget" }]);
@@ -794,7 +805,7 @@ test("settings that change results give another search ID", () => {
   const a = id({});
   assert.strictEqual(a, id({ theme: "dark" })); // look only
   for (const s of [{ includeSynonyms: false }, { wordForms: false }, { stemming: false }, { typos: 0 }, { relax: false },
-    { maxResults: 100 }, { checkAttachments: true }, { checkWords: false }, { synonyms: "a, b" }]) {
+    { maxResults: 100 }, { checkWords: false }, { synonyms: "a, b" }]) {
     assert.notStrictEqual(a, id(s), JSON.stringify(s));
   }
 });
@@ -816,13 +827,85 @@ test("split by date cuts on sent when the search bounds sent, not when both fiel
   assert.ok(sent.every((p) => /sent>=\d{4}-\d{2}-\d{2} AND sent<\d{4}/.test(p.kql) && !/received/.test(p.kql)), sent.map((p) => p.kql).join(" | "));
   assert.strictEqual(sl("budget received>=2024-01-01 sent<=2025-12-31").length, 0);
 });
-test("an earlier word check never lowers what this search's step proves", () => {
+test("a word found in the body scores at least what the step that requires it proved", () => {
   const info = S.extractTerms("budget review", {});
-  const row = { from: "x", subject: "notes", preview: "see below" };
-  assert.strictEqual(S.scoreRow(Object.assign({ wordsIn: ["budget", "review"] }, row), info, "exact").score, S.scoreRow(row, info, "exact").score);
+  const row = { from: "x", subject: "notes", preview: "see below" }, places = { budget: "body", review: "body" };
+  assert.strictEqual(S.scoreRow(Object.assign({ places }, row), info, "exact").score, S.scoreRow(row, info, "exact").score);
+  const at = (k, step) => S.scoreRow(Object.assign({ places: { budget: k, review: k } }, row), info, step).score;
+  ["exact", "forms", "typos", "any"].forEach((s) => assert.ok(at("body", s) > at("attachment", s) && at("attachment", s) > at("none", s), s));
+  assert.ok(at("body", "exact") > at("body", "forms") && at("body", "forms") > at("body", "typos"));
 });
-test("the attachment check is off by default", () => {
-  assert.strictEqual(D.DEFAULTS.checkAttachments, false);
+test("from: is a filter, not a word to score", () => {
+  const sc = (q, row) => S.scoreRow(Object.assign({ from: "Marie", subject: "notes", preview: "" }, row), S.extractTerms(q), "exact").score;
+  assert.ok(Math.abs(sc("budget from:marie", { subject: "budget" }) - sc("budget", { subject: "budget" })) <= 1); // the density bonus may differ
+  assert.ok(sc("from:marie", {}) > 60, "alone, it is what is scored");
+});
+test("emails matched only through an attachment: a required word, or all the words", () => {
+  const only = (q, row, places) => S.attachOnly(S.scoreRow(Object.assign({ from: "x", subject: "", preview: "" }, row, { places }), S.extractTerms(q), "exact").hits);
+  assert.ok(only('"voxel"', {}, { '"voxel"': "attachment" }), "the only word");
+  assert.ok(only("+git budget", { subject: "budget" }, { git: "attachment" }), "a required word");
+  assert.ok(!only("git budget", { subject: "budget" }, { git: "attachment" }), "an optional word: the email matches without it");
+  assert.ok(!only("git budget", {}, { git: "attachment", budget: "body" }));
+  assert.ok(only("git budget from:x", {}, { git: "attachment", budget: "none" }), "the sender isn't one of the words");
+  assert.ok(!only("+(git OR svn)", {}, { git: "attachment", svn: "body" }), "one alternative in the body is enough");
+  assert.ok(only("+(git OR svn)", {}, { git: "attachment", svn: "none" }));
+  assert.ok(!only("budget attachment:report.pdf", { subject: "budget" }, {}), "asked for in the attachment");
+  assert.ok(!only("budget", {}, {}), "never on a guess");
+});
+test("a word in an email's text: whole words, any case or accents, as written or its variants", () => {
+  assert.ok(D.textHas("see BundleSeg, v2", '"bundleseg"') && D.textHas("frheault/bundleseg.git", '"bundleseg"'));
+  assert.ok(!D.textHas("bundlesegmentation", '"bundleseg"') && !D.textHas("", '"bundleseg"'));
+  assert.ok(D.textHas("les budgets", "(budget OR budgets)") && D.textHas("budgeting", "(budget OR budget*)") && !D.textHas("abudget", "budget*"));
+  assert.ok(D.textHas("the annual  review", '"annual review"') && !D.textHas("annual big review", '"annual review"'));
+  assert.ok(D.textHas("Écrit par Étienne", "etienne") && D.textHas("INV 2024 0457", '("INV-2024-0457" OR (INV AND 2024 AND 0457))'));
+  assert.ok(D.textHas("Invoice INV for 2024, ref 0457", D.placeChecks("INV-2024-0457", {}, {})[0].any) && !D.textHas("INV 2024", D.placeChecks("INV-2024-0457", {}, {})[0].any));
+  const seg = D.placeChecks("seg", {}, {})[0].any;
+  assert.ok(D.textHas("the segmentation", seg, true) && !D.textHas("the segmentation", seg) && !D.textHas("the segmentation", '"seg"', true) && !D.textHas("oldseg", seg, true), "longer words: " + seg);
+  assert.ok(D.textHas("Some C# code", '"c#"') && D.textHas("(c++)", '"c++"') && !D.textHas("Section C, c'est", '"c#"') && !D.textHas("c+", '"c++"'));
+  for (const o of [{}, { fuzzy: false }]) assert.ok(D.textHas("our budgeting", D.placeChecks("budg*", {}, o)[0].any), "a prefix stays one");
+});
+test("words asked for in a field: said and scored as such, alternatives included", () => {
+  const at = (q, row) => { const r = S.scoreRow(Object.assign({ from: "A", subject: "budget", preview: "the pdf" }, row), S.extractTerms(q), "exact"); return [r.score, ...r.hits.map(S.placeLabel)]; };
+  const either = at(D.formToQuery({ must: "budget", attachName: "report.xlsx, .pdf" }));
+  assert.ok(either[0] >= 90, "a filter doesn't change the score"); assert.deepStrictEqual(either.slice(1), ["subject", "one of these", "one of these"]);
+  assert.deepStrictEqual(at('attachment:".pdf"').slice(1), ["attachment name"], "pdf in the preview isn't a file name");
+  assert.ok(!/mark|<b>/.test(S.highlight("Here is the pdf", S.extractTerms('attachment:".pdf"'))));
+  assert.ok(at(D.formToQuery({ must: "alpha OR beta", where: "body" }))[0] >= 70);
+  assert.deepStrictEqual([at("+body:alpha")[1], at("+body:alpha", { attachment: true })[1], at("+subject:word")[1]], ["body", "body or attachment", "subject"]);
+  assert.deepStrictEqual(D.placeChecks("+body:alpha", {}, { fuzzy: false }).map((c) => [c.id, c.must, c.inBody]), [["alpha", true, true]]);
+});
+test("a word asked for twice, in another field or with quotes, is two questions", () => {
+  const t = (q) => S.extractTerms(q).terms.map((x) => (x.field || "") + ":" + (x.phrase ? '"' : "") + x.text);
+  assert.deepStrictEqual([t("from:marie marie report"), t('budget +"budget"'), t("budget +budget")], [["from:marie", ":marie", ":report"], [":budget", ':"budget'], [":budget"]]);
+  const h = S.scoreRow({ from: "A", subject: "budgets", preview: "" }, S.extractTerms('budget +"budget"'), "exact").hits;
+  assert.deepStrictEqual(h.map((x) => x.kind), ["form", null], "budgets isn't what the quotes ask for");
+});
+test("12/11 with its weekday is read right whatever the browser's language", () => {
+  const day = (t, l) => { const d = new Date(D.parseOutlookDate(t, Date.now(), l)); return (d.getMonth() + 1) + "-" + d.getDate(); };
+  for (const l of ["en-US", "en-CA", "fr-CA"]) assert.deepStrictEqual([day("Fri 12/11/2026 9:30 AM", l), day("ven. 11/12/2026 09:30", l)], ["12-11", "12-11"], l);
+  assert.deepStrictEqual([day("12/11/2026", "en-US"), day("12/11/2026", "fr-CA")], ["12-11", "11-12"], "no weekday: the browser's order");
+});
+test("a signed name after a field: from: -\"Marie Tremblay\" excludes", () => {
+  const k = (q) => D.buildQuery(q, { wordForms: false, stemming: false, includeSynonyms: false }).kql;
+  for (const q of ['budget from: -"Marie Tremblay"', 'budget from:-"Marie Tremblay"', 'budget -from:"Marie Tremblay"']) assert.strictEqual(k(q), 'budget AND NOT from:"Marie Tremblay"', q);
+  assert.strictEqual(k('budget from: +"Marie Tremblay"'), 'budget AND from:"Marie Tremblay"');
+  assert.strictEqual(k("budget from:-marie"), "budget AND NOT from:marie");
+  assert.strictEqual(k('"from:-" budget'), '"from:-" AND budget', "quoted text is left alone");
+});
+test("in the body or the file: kept, but only as good as an attachment", () => {
+  const at = (k) => S.scoreRow({ from: "x", subject: "", preview: "see", places: { budget: k } }, S.extractTerms("budget"), "exact");
+  assert.ok(at("body").score > at("unsure").score && at("unsure").score === at("file").score);
+  assert.ok(S.attachOnly(at("file").hits) && !S.attachOnly(at("unsure").hits));
+});
+test("every word says where it is", () => {
+  const label = (row, places) => S.scoreRow(Object.assign({ from: "Budget Office", subject: "", preview: "" }, row, { places }), S.extractTerms("report"), "exact").hits.map(S.placeLabel)[0];
+  assert.strictEqual(label({ subject: "report", preview: "the report" }), "subject + preview");
+  assert.deepStrictEqual(["body", "attachment", "notBody", "none"].map((k) => label({}, { report: k })), ["body", "attachment name", "not in body", "not in email"]);
+  assert.strictEqual(S.placeLabel({ place: "step" }, true), "checking\u2026", "before Outlook is asked");
+  assert.strictEqual(label({}), "in email", "stopped before: the step requires it");
+  assert.strictEqual(label({ attachment: true }), "email or attachment");
+  const r = S.scoreRow({ from: "x", subject: "report", preview: "", places: { missing: "none" } }, S.extractTerms("report +missing"), "any");
+  assert.ok(r.hits.every((h) => typeof h.points === "number") && r.adjust.some(([t]) => /required/.test(t)), JSON.stringify(r.adjust));
 });
 test("a letter typed twice is undone among the first typo guesses", () => {
   const L = require("../extension/linguistics.js");
@@ -916,6 +999,8 @@ test("excluding a word hides it and its forms, not longer words", () => {
   assert.strictEqual(hides("budget -art", "Art budget"), true);
   assert.strictEqual(hides("budget -report", "Budget reports"), true);
   assert.strictEqual(hides("budget -art*", "Budget article"), true);   // typed as a prefix
+  for (const [q, s] of [["-\u00e9t\u00e9", "\u00c9tendue du projet"], ["-git", "GitHub alert"]]) assert.strictEqual(hides("budget " + q, s), false, q);
+  assert.ok(hides("budget -\u00e9t\u00e9", "\u00c9t\u00e9 2026") && hides("budget -git", "git repo") && hides("budget -git*", "GitHub"));
   assert.strictEqual(hides('budget -"report"', "Budget reports"), false); // quoted: exactly that
   assert.strictEqual(hides("budget -from:alex", "Budget", "Alexandra Roy"), true);
 });

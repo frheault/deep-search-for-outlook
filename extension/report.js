@@ -77,7 +77,7 @@
     $("csv").insertAdjacentElement("afterend", logBtn);
   }
   $("save").replaceChildren(ic("star"), el("span", { text: "Save search" }));
-  $("legendAttach").replaceChildren(ic("attach"), document.createTextNode("likely in an attachment"));
+  $("legendAttach").replaceChildren(ic("attach"), document.createTextNode("only in an attachment"));
   $("filterIcon").replaceWith(ic("filter"));
   $("helpSlot").appendChild(DeepSearchForm.helpButton());
   $("settings").addEventListener("click", () => {
@@ -238,9 +238,8 @@
     const hasWords = !!(ai.terms && ai.terms.length);
     // Emails whose words are only in attachments (see below). Whether their box shows is decided
     // before the plain-word rows are dropped, so ticking one box never makes the other appear or go.
-    // Only when Outlook confirmed it (attachment check): a paperclip and nothing in the short preview
-    // usually means the words are further down the body, so those emails are never hidden on a guess.
-    const attachOnly = (r) => hasWords && Array.isArray(r.hits) && !r.hits.some((h) => h.kind) && r.hits.some((h) => h.attach);
+    // Only when Outlook answered so (its attachment search lists the email, its body search doesn't).
+    const attachOnly = (r) => hasWords && Array.isArray(r.hits) && DeepScore.attachOnly(r.hits);
     if (!showMismatch && mismatch.length) { const drop = new Set(mismatch); list = list.filter((r) => !drop.has(r)); }
     $("mismatchWrap").hidden = !mismatch.length;
     // Same words ticked or not: the line must not change length (and wrap) when toggled.
@@ -251,7 +250,7 @@
     if (userFlags.length) list = list.filter((r) => !userFlags.some((k) => lacks(r, k)));
     const flagHidden = beforeFlags - list.length;
     if (flagHidden !== lastFlagHidden) { lastFlagHidden = flagHidden; renderMessages(); }
-    const unseen = (r) => hasWords && Array.isArray(r.hits) && !r.hits.some((h) => h.kind || h.attach || h.inEmail); // a paperclip proves nothing either
+    const unseen = (r) => hasWords && Array.isArray(r.hits) && !r.hits.some((h) => DeepScore.has(h) || h.place === 'notBody' || /^(attachment|attachments|filename)$/.test(h.field || ''));
     const unseenN = list.filter(unseen).length;
     // Emails where none of your words shows anywhere are Outlook matching loosely: left out,
     // unless that is every email (then there would be nothing to show at all).
@@ -264,7 +263,7 @@
     const attachN = list.filter(attachOnly).length;
     const inclAttach = $("includeAttach").checked;
     $("attachOnlyWrap").hidden = !attachN;
-    $("attachOnlyText").textContent = "Include " + attachN + " likely found in attachments";
+    $("attachOnlyText").textContent = "Include " + attachN + " found only in attachments";
     if (!inclAttach) list = list.filter((r) => !attachOnly(r));
     const attachHidden = inclAttach ? 0 : attachN;
     $("flagbar").hidden = !scored.length;
@@ -299,7 +298,7 @@
     const meName = myName();
     const when = (t) => (t ? new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
     DSReportRender.renderCards({
-      wrap: $("cardsView"), list, ai, meName, attachOnly, when, job, groupBy, sort, fresh, off,
+      wrap: $("cardsView"), list, ai, meName, when, job, groupBy, sort, fresh, off,
       threadView, collapsedGroups, openedGroups, onToggleThread, syncSortScope
     });
     renderActiveFiltersBar();
@@ -445,7 +444,7 @@
       locals: (info.locals || []).filter((l) => !off.has(l.norm)) };
   }
   // Score a row with all terms (to know what it matched) and with the active terms (for the score).
-  // A row is greyed when, among the words we can see, it matched only terms that are switched off.
+  // A row is greyed when, among the words it has (filters like from: aside), all are switched off.
   function computeRow(sr) {
     const passId = ((job.passes || [])[sr.pass] || {}).id;
     const full = DeepScore.scoreRow(sr, info, passId);
@@ -454,7 +453,9 @@
     sr.sortScore = act.sortScore;
     sr.occ = act.occ;
     sr.hits = full.hits;
-    sr.grey = !!off.size && full.hits.some((h) => h.kind && off.has(h.norm)) && !full.hits.some((h) => h.kind && !off.has(h.norm));
+    sr.adjust = act.adjust;
+    const words = off.size ? full.hits.filter((h) => h.weight && DeepScore.has(h)) : [];
+    sr.grey = words.length > 0 && words.every((h) => off.has(h.norm));
     return sr;
   }
   function rescoreAll() { scored.forEach(computeRow); }
@@ -469,8 +470,7 @@
       if (ex) {
         // Same email, new state (confirmed by this run, marked new...).
         if (ex.cached !== r.cached || ex.confirmed !== r.confirmed || ex.isNew !== r.isNew || ex.pass !== r.pass ||
-            String(ex.attachTerms || "") !== String(r.attachTerms || "") ||
-            String(ex.wordsIn || "") !== String(r.wordsIn || "") || String(ex.wordsOut || "") !== String(r.wordsOut || "")) {
+            JSON.stringify(ex.places || {}) !== JSON.stringify(r.places || {})) {
           Object.assign(ex, r);
           computeRow(ex);
           changed++;
@@ -588,6 +588,9 @@
         el("b", { text: nNew + " new" }),
         "."
       ]);
+    }
+    if (job.searchedIn) {
+      pushMsg("warning", ["Outlook searched only ", el("b", { text: "\u201c" + job.searchedIn + "\u201d" }), ", not all folders. Choose \u201cAll folders\u201d (\u201cTous les dossiers\u201d) beside Outlook\u2019s search box, then Refresh."]);
     }
     if (job.outlookCorrected && !scored.length) {
       pushMsg("warning", [
@@ -727,7 +730,7 @@
       (job.truncated ? "Stopped at " + job.max + " emails (change the limit in Settings). " : "") +
       (job.stoppedByUser ? "Stopped early from the Outlook tab. " : "");
     $("note").textContent = scored.length > 0
-      ? prefix + "Score = how well each search word matches (exact beats other forms, typos and part-of-word), where it is (subject, then the email's text, then an attachment; the sender counts a little less than the text), and how often it shows. A word that doesn't show but is surely in the email (the step that found it requires it, or Outlook confirmed it) counts like a word in the text; one Outlook confirmed is not in it is struck through; a word that may or may not be there (marked with ?) counts for little. Previews are the short excerpt (about 200 characters) that Outlook shows in its own list, not the full email: open the email to read the rest."
+      ? prefix + "Score = how well each search word matches (exact beats other forms, typos and part-of-word), where it is (subject, then the body, then only an attachment) and how often it shows. Each word says where it is; a word that doesn't show was looked for by Outlook in the body, then in attachments. Point at a score to see how it was worked out. The preview is the start of the body that Outlook shows in its own list."
       : prefix.trim();
     const ran = stepsRun();
     $("dockSub").textContent = job.status === "error"
@@ -869,10 +872,10 @@
   });
   // Term chips: switch a term off or on. Only the scores and greying change; nothing is searched again.
   function renderTermChips() {
-    const terms = info.terms.concat([]);
+    const terms = info.terms.filter((t, i, all) => all.findIndex((x) => x.norm === t.norm) === i); // a word is switched wherever it is asked for
     if (!terms.length) { $("termbar").hidden = true; return; }
     const counts = new Map();
-    scored.forEach((r) => (r.hits || []).forEach((h) => { if (h.kind) counts.set(h.norm, (counts.get(h.norm) || 0) + 1); }));
+    scored.forEach((r) => new Set((r.hits || []).filter(DeepScore.has).map((h) => h.norm)).forEach((n) => counts.set(n, (counts.get(n) || 0) + 1)));
     $("termChips").replaceChildren(...terms.map((t) => {
       const on = !off.has(t.norm);
       const label = t.local ? "*" + t.text : t.phrase ? "\u201c" + t.text + "\u201d" : t.text;
@@ -975,7 +978,7 @@
     const lines = [["Score", "Hits", "Date", "From", "Subject", "Preview", "Matched", "Found by", "New", "Unread", "Attachment", "Flagged", "Important"].map(cell).join(",")];
     lastExportList.forEach((r) => lines.push([
       r.score, r.occ || 0, r.ts ? DSReportRender.localStamp(r.ts) : r.date, r.from, r.subject, r.preview,
-      r.hits.filter((h) => h.kind).map((h) => h.term + " (" + DeepScore.KIND_LABEL[h.kind] + ")").join("; "),
+      r.hits.filter(DeepScore.has).map((h) => h.term + " (" + (h.kind ? DeepScore.KIND_LABEL[h.kind] + ", " : "") + DeepScore.placeLabel(h) + ")").join("; "),
       (r.cached && !r.confirmed ? "Earlier search (not confirmed)" : r.fallback ? "Plain words (filters not applied)" : ((job.passes || [])[r.pass] || {}).label || ""),
       r.isNew ? "yes" : "",
       r.unread ? "yes" : "", r.attachment ? "yes" : "", r.flagged ? "yes" : "", r.important ? "yes" : ""].map(cell).join(",")));
@@ -1043,11 +1046,13 @@
   }, 5000);
 
   // ---------- start ----------
-  let sawStorageChange = false;
+  let sawStorageChange = false, loaded = false, changedEarly = false;
   chrome.storage.onChanged.addListener((changes, area) => {
     if (DBG && !changes[KEY] && area === "session") rlog("storage.other", { area, keys: Object.keys(changes).slice(0, 3) });
     if (area === "session" && (changes[KEY] || changes[ROWS])) {
       sawStorageChange = true;
+      // Before the emails are read, the search's state alone would show a finished search with 0 emails.
+      if (!loaded) { changedEarly = true; return; }
       if (changes[ROWS]) jobRows = changes[ROWS].newValue || [];
       if (changes[KEY]) jobMeta = changes[KEY].newValue;
       if (jobMeta) onJob(withRows(jobMeta));
@@ -1056,10 +1061,6 @@
       if (["band", "year", "folder", "none"].includes(changes.groupBy.newValue)) groupBy = changes.groupBy.newValue;
       syncLayoutUI();
       if (resultsShown) renderTable();
-    }
-    if (area === "sync" && changes.checkAttachments) {
-      settings.checkAttachments = !!changes.checkAttachments.newValue;
-      syncLegendAttach();
     }
   });
   // Read a storage area with a time limit, accepting either the callback or the promise form, so a
@@ -1100,7 +1101,7 @@
   }
   const syncLegendAttach = () => {
     const la = $("legendAttach");
-    if (la && la.parentElement) la.parentElement.hidden = !(settings.checkAttachments === true || (job && job.attach));
+    if (la && la.parentElement) la.parentElement.hidden = !(job && Object.values(job.places || {}).some((p) => p.attachment || p.file));
   };
   (async () => {
     try { settings = Object.assign({}, DeepSearch.DEFAULTS, await readStorage("sync", null)); }
@@ -1111,7 +1112,9 @@
     syncFiltersDrawer();
     let initial = null, usedFallback = false;
     try {
-      const r = await readStorage("session", [KEY, ROWS]);
+      let r;
+      do { changedEarly = false; r = await readStorage("session", [KEY, ROWS]); } while (changedEarly);
+      loaded = true;
       jobMeta = r[KEY] || null;
       jobRows = r[ROWS] || (jobMeta && jobMeta.rows) || [];
       initial = withRows(jobMeta);
@@ -1119,6 +1122,7 @@
     } catch (e) {
       rlog("start.session.error", { error: String(e && e.message || e) });
     }
+    loaded = true;
     if (!initial) {
       initial = await fetchJobFromBg();
       usedFallback = !!initial;

@@ -107,6 +107,26 @@
     return null;
   }
   const injectedKqls = new Set();
+  // Started from a folder, Outlook searches only that folder, as the selector beside its search box says: choose
+  // "All folders" first. `searchedIn` is the folder it stays limited to if that doesn't work, else "".
+  const ALL_FOLDERS_RE = /^(all folders|tous les dossiers|all mailboxes|toutes les bo[îi]tes aux lettres)$/i;
+  let searchedIn = "", noScope = false;
+  const scopeButton = () => document.getElementById("searchScopeButtonId");
+  // Outlook draws its icons as characters of a private range, inside the text.
+  const plainText = (x) => (x ? x.textContent || "" : "").replace(/[\p{Co}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim();
+  async function searchAllFolders() {
+    const button = scopeButton, text = plainText, label = () => text(button());
+    if (!button() && !noScope) noScope = !(await waitFor(button, 800)); // drawn a moment after the box is clicked
+    searchedIn = "";
+    if (!label() || ALL_FOLDERS_RE.test(label())) return;
+    button().click();
+    const item = await waitFor(() => Array.from(document.querySelectorAll("[role=menuitemradio]")).find((x) => ALL_FOLDERS_RE.test(text(x))), 1500);
+    if (item) item.click(); else if (button()) button().click(); // closes the menu
+    await waitFor(() => ALL_FOLDERS_RE.test(label()), item ? 1500 : 0);
+    if (!ALL_FOLDERS_RE.test(label())) searchedIn = label();
+    dlog("scope", { all: !searchedIn, menu: !!item });
+  }
+
   async function runInOutlook(kql) {
     const input = await waitFor(findSearchInput, 15000);
     if (!input) return false;
@@ -115,6 +135,8 @@
     input.focus();
     input.click();
     await sleep(150);
+    await searchAllFolders();
+    const noSelector = !scopeButton();
     setInputValue(input, kql);
     await sleep(150);
     dlog("runInOutlook", { kql, path: location.pathname });
@@ -167,6 +189,8 @@
       }
     }
     dlog("submitted", { enterWorked: moved && !clickedButton, clickedButton, buttonFound: !!submitBtn, path: location.pathname });
+    // The selector was drawn only now, and names one folder: search again, in all of them.
+    if (noSelector && scopeButton() && !ALL_FOLDERS_RE.test(plainText(scopeButton()))) return runInOutlook(kql);
     return true;
   }
 
@@ -273,10 +297,7 @@
   // Only the part before the sender says what the email is; the rest is the email's own words
   // ("à but non lucratif", "your payment was flagged").
   const STATE_WORDS_RE = /^(?:(?:selected|s[ée]lectionn[ée]e?|unread|read|collapsed|expanded|important|high importance|low importance|has attachments?|flagged|pinned|replied|forwarded|draft|external|mentioned|non lue?s?|lue?s?|r[ée]duite?|d[ée]velopp[ée]e?|importance haute|haute importance|(?:a|comporte|contient|avec) (?:des |une )?pi[eè]ces? jointes?|(?:avec |marqu[ée]e? d.)?(?:un )?indicateur|[ée]pingl[ée]e?|r[ée]pondue?|r[ée]union(?: accept[ée]e| refus[ée]e| provisoire)?|meeting(?: accepted| declined| tentative)?|transf[ée]r[ée]e?|brouillon|externe)(?=[\s,.;:]|$)[\s,.;:]*)+/i;
-  function rowStates(aria, from) {
-    const at = from ? aria.indexOf(from) : -1;
-    return at >= 0 ? aria.slice(0, at) : (aria.match(STATE_WORDS_RE) || [""])[0];
-  }
+  const rowStates = (aria) => (aria.match(STATE_WORDS_RE) || [""])[0];
   const ATTACH_LABEL = /\b(has|with|contains?) attachments?\b|\b(a|comporte|contient|avec) (des |une )?pi[eè]ces? jointes?\b/i;
   function hasAttachment(r, states) {
     if (ATTACH_LABEL.test(states)) return true;
@@ -292,7 +313,7 @@
     const av = r.querySelector('.fui-Avatar__initials, [id$="__initials"]');
     const rest = self.DeepSearch.cleanRowLines(restRaw, av && av.textContent);
     const from = rest[0] || "";
-    const states = rowStates(aria, from);
+    const states = rowStates(aria);
     const subject = rest[1] || "";
     const tail = rest.slice(2);
     const folder = extractFolder(r, tail);
@@ -324,7 +345,10 @@
   // "" when the folder pane is hidden. Used only to tell accounts apart: the background keeps a hash of it.
   function myAddress() {
     const el = document.querySelector('[id^="primaryMailboxRoot"]');
-    const m = el && [el.getAttribute("title"), el.getAttribute("data-folder-name"), el.textContent].join(" ").match(/[^\s<>()"',;:]+@[^\s<>()"',;:]+\.[^\s<>()"',;:]+/);
+    // innerText-like: each piece of text apart, so the unread count never sticks to the address.
+    const texts = [];
+    if (el) for (const w = document.createTreeWalker(el, 4 /* text */); w.nextNode();) texts.push(w.currentNode.data);
+    const m = el && [el.getAttribute("title"), el.getAttribute("data-folder-name"), ...texts].join(" ").match(/[^\s<>()"',;:]+@[^\s<>()"',;:]+\.[^\s<>()"',;:]+/);
     return m ? m[0].toLowerCase() : "";
   }
   function outlookShade() {
@@ -584,13 +608,43 @@
     return { ok: true };
   }
 
+  // Opens an email of the current list and returns the text of the message Outlook shows, null when it isn't shown in
+  // time, or { partial } for a conversation that may have messages left folded.
+  // The text is only returned to the caller: never logged, sent or stored. Taken twice: innerText keeps lines and
+  // table cells apart (textContent glues "introduction" to the next line), textContent has what isn't displayed.
+  // Before opening an email, a wider look than extractRow's: "unread" anywhere before the sender's name.
+  function maybeUnread(el) {
+    const aria = el.getAttribute("aria-label") || "", at = aria.indexOf(extractRow(el).from || "\n");
+    return /(?<!\p{L})(unread|non lue?s?)(?!\p{L})/iu.test(aria.slice(0, at >= 0 ? at : 100));
+  }
+  // `settle`: how long the text must stay the same; longer after an email that didn't load, which may still arrive.
+  async function readRowText(el, cancelled, settle) {
+    const bodies = () => Array.from(document.querySelectorAll('[id^="UniqueMessageBody"]'));
+    const sig = () => bodies().map((b) => b.id + ":" + b.textContent.length).join();
+    const was = sig(), open = el.getAttribute("aria-selected") === "true" && !!was;
+    if (!open) fireClick(el);
+    let last = null, since = Date.now();
+    for (const t0 = Date.now(); Date.now() - t0 < 8000;) {
+      await sleep(100);
+      if (cancelled()) return null;
+      const now = sig();
+      if (now !== last) { last = now; since = Date.now(); }
+      if (now && (open || now !== was) && Date.now() - since >= settle) {
+        const text = bodies().map((b) => b.innerText + "\n" + b.textContent).join("\n");
+        return document.querySelector('[data-app-section="ConversationContainer"]') ? { partial: text } : text;
+      }
+    }
+    return null;
+  }
+
   root.DSOutlookDom = {
     BTN_ID, MENU_ID, HOST_ID, DOCK_ID, BANNER_ID, DIM_ID,
     dlog, sleep, waitFor, findSearchInput, runInOutlook, injectedKqls,
     findRows, rowKey, extractRow, myDisplayName, myAddress, outlookShade, scrollParent,
     inSearchMode, listAreaText, noResultsShown, waitWhileHidden, waitForResults,
-    openRow,
+    openRow, readRowText, maybeUnread,
     getRestoring: () => restoring,
+    searchedIn: () => searchedIn, resetScope: () => { noScope = false; },
     setRestoring: (p) => { restoring = p; },
     getSearchReqTotal: () => searchReqTotal,
     getSearchReqsLen: () => searchReqs.length

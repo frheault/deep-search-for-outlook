@@ -15,36 +15,23 @@
     searching: () => "Outlook is searching",
     pass: (j) => "Step " + ((j.passStep != null ? j.passStep : j.passIndex || 0) + 1) + " of " + (j.passCount || 1) + " \u00b7 " + (j.passLabel || "") +
       " \u00b7 " + (j.count || 0) + " found",
-    attach: (j) => "Checking attachments for \u201c" + (j.passLabel || "") + "\u201d \u00b7 " + (j.count || 0) + " found",
-    words: (j) => "Checking which emails contain \u201c" + (j.passLabel || "") + "\u201d \u00b7 " + (j.count || 0) + " found",
+    attach: (j) => "Checking attachments: " + (j.passLabel || "") + " \u00b7 " + (j.count || 0) + " found",
+    read: (j) => "Opening emails to validate: " + (j.passLabel || "") + " \u00b7 " + (j.count || 0) + " found",
+    words: (j) => "Checking the body: " + (j.passLabel || "") + " \u00b7 " + (j.count || 0) + " found",
     loading: (j) => "Collecting results: " + (j.count || 0) + " emails so far",
     scoring: (j) => "Scoring " + (j.count || 0) + " emails",
     done: (j) => "Done: " + (j.count || 0) + " emails"
   };
 
-  function wordsStepNode(job) {
-    const w = job.words, active = job.phase === "words" && job.status === "running";
-    if (!active && !w) return null;
-    const iconNode = active ? el("span", { class: "spinner" }) : ic("checkCircle");
-    const count = active ? "checking \u201c" + (job.passLabel || "") + "\u201d"
-      : Object.keys(w).map((t) => w[t].unknown && !w[t].confirmed ? "\u201c" + t + "\u201d: couldn\u2019t tell"
-        : "\u201c" + t + "\u201d in " + w[t].confirmed + (w[t].unknown ? "" : ", not in " + w[t].absent)).join(" \u00b7 ");
-    return el("li", { class: active ? "active" : "done" }, [iconNode,
-      el("span", { text: "Which emails contain your words", title: "One search per word (with its forms and typos), limited to the emails found, for the emails where the word doesn\u2019t show." }),
+  function placesStepNode(job) {
+    const p = job.places, active = /^(words|attach|read)$/.test(job.phase || "") && job.status === "running";
+    if (!active && !p) return null;
+    const count = active ? ({ attach: "attachments: ", read: "opening " }[job.phase] || "body: ") + (job.passLabel || "")
+      : Object.values(p).map((x) => "\u201c" + x.term + "\u201d: " + ([[x.body, "in the body"], [x.attachment, "only in an attachment\u2019s name"], [x.file, "only in an attached file"], [x.unsure, "in the body or the attached file"], [x.none, "in neither"], [x.notBody, "not in the body"], [x.unknown, "not answered"]]
+        .filter(([n]) => n).map(([n, t]) => n + " " + t).join(", ") || "nothing to check")).join(" \u00b7 ");
+    return el("li", { class: active ? "active" : "done" }, [active ? el("span", { class: "spinner" }) : ic("checkCircle"),
+      el("span", { text: "Body or attachment?", title: "For emails where a word doesn\u2019t show in the sender, subject or preview: asks Outlook if it is in the email\u2019s body and, if not, in its attachment." }),
       el("span", { class: "count", text: count })]);
-  }
-
-  function attachStepNode(job) {
-    const a = job.attach, active = job.phase === "attach" && job.status === "running";
-    if (!active && !a) return null;
-    const state = active ? "active" : "done";
-    const iconNode = state === "done" ? ic("checkCircle") : el("span", { class: "spinner" });
-    const count = active ? "checking \u201c" + (job.passLabel || "") + "\u201d"
-      : a.unsupported ? "skipped: Outlook didn\u2019t answer"
-      : Object.keys(a.terms || {}).map((t) => "\u201c" + t + "\u201d likely in " + a.terms[t] + " attachment" + (a.terms[t] === 1 ? "" : "s"))
-          .concat((a.unknown || []).map((t) => "\u201c" + t + "\u201d: couldn\u2019t tell")).join(", ");
-    return el("li", { class: state, title: "Checks the emails found by the first step, for up to four of your words: an email with an attachment that Outlook finds for the word, but not in its text, most likely has the word in the attachment." },
-      [iconNode, el("span", { text: "Words likely in attachments" }), el("span", { class: "count", text: count })]);
   }
 
   function renderSteps(job, stepsEl) {
@@ -98,10 +85,8 @@
         })
       ]);
     });
-    const wordsLi = wordsStepNode(job);
-    if (wordsLi) stepItems.push(wordsLi);
-    const attachLi = attachStepNode(job);
-    if (attachLi) stepItems.push(attachLi);
+    const placesLi = placesStepNode(job);
+    if (placesLi) stepItems.push(placesLi);
     stepsEl.replaceChildren(...stepItems);
   }
 
@@ -114,11 +99,12 @@
     const stateOf = (g) => g.ids.every((k) => info[k]) ? "done"
       : job.phase === "pass" && g.ids.includes(job.passIndex) ? "active" : g.ids.some((k) => info[k]) ? "active" : "";
     const states = groups.map(stateOf);
-    const attaching = job.phase === "attach", wording = job.phase === "words";
+    const many = (String(job.passLabel || "").match(/ \(\d+ emails?\)$/) || [""])[0];
+    const attaching = job.phase === "attach", wording = job.phase === "words" || job.phase === "read";
     const cur = attaching || wording ? groups.length : Math.min(groups.length, states.filter((x) => x === "done").length + 1);
     box.replaceChildren(
       ...states.map((x) => el("i", x ? { class: x } : null)),
-      el("span", { text: attaching ? "Checking attachments" : wording ? "Checking which emails contain your words" : "Step " + cur + " of " + groups.length })
+      el("span", { text: attaching ? "Checking attachments" + many : wording ? (job.phase === "read" ? "Opening emails to validate: " + (job.passLabel || "") : "Checking the body" + many) : "Step " + cur + " of " + groups.length })
     );
     box.title = (PHASE[job.phase] || PHASE.start)(job);
     box.hidden = false;
@@ -127,17 +113,30 @@
   function renderChips(job, info, settings, chipsEl, queryTextEl) {
     const q = root.DeepSearch.buildQuery(job.raw, settings);
     const chips = [];
-    info.terms.forEach((t) => chips.push(el("span", {
-      class: "tag" + (t.must ? " must" : ""),
-      title: t.must ? "Must have" : "Search word",
-      text: t.phrase ? "\u201c" + t.text + "\u201d" : t.text
-    })));
-    info.nots.forEach((t) => chips.push(el("span", { class: "tag not", title: "Excluded", text: t.text })));
-    q.explain.filter((e) => e.kind === "filter" && !/^from:/i.test(e.text))
+    const name = (t) => t.local ? "*" + t.text + "*" : (t.field ? t.field + ": " : "") + (t.phrase && t.field !== "from" ? "\u201c" + t.text + "\u201d" : t.text);
+    // Alternatives of an OR share one chip.
+    const groups = new Map();
+    info.terms.forEach((t) => { if (!groups.has(t.group)) groups.set(t.group, []); groups.get(t.group).push(t); });
+    groups.forEach((ts) => {
+      const must = ts.some((t) => t.must);
+      chips.push(el("span", { class: "tag" + (ts.every((t) => t.field === "from") ? " filter" : must ? " must" : ""), title: (must ? "Must have" : ts[0].field ? "Filter" : "Search word") + (ts.length > 1 ? ": one of these" : ""),
+        text: ts.map(name).join(" or ") }));
+    });
+    info.nots.forEach((t) => chips.push(el("span", { class: "tag not", title: "Excluded", text: name(t) })));
+    const texts = new Set(q.explain.map((e) => e.kind + e.text)); // to: is searched in Cc and Bcc too: one chip
+    const twin = (e) => /^b?cc:/i.test(e.text) && texts.has(e.kind + e.text.replace(/^b?cc:/i, "to:"));
+    q.explain.filter((e) => e.kind === "filter" && !/^from:/i.test(e.text) && !twin(e))
       .forEach((e) => chips.push(el("span", { class: "tag filter", text: e.text })));
+    q.explain.filter((e) => e.kind === "not" && /^-?(?:to|cc|bcc|participants|category|kind|folder|hasattachments?|isread|isflagged|importance|received|sent|size)[:<>]/i.test(e.text) && !twin(e))
+      .forEach((e) => chips.push(el("span", { class: "tag not", title: "Excluded", text: e.text.replace(/^-/, "") })));
+    // Choices made in the form that aren't part of the words.
+    const f = job.form || {}, options = [["attachments", "has attachment"], ["unread", "unread"], ["flagged", "flagged"], ["important", "important"], ["inAttach", "also in attachments"]]
+      .filter(([k]) => f[k] === true).map(([, t]) => t).concat(job.fuzzy === false ? "exact words only" : [], job.history ? "split by date" : []);
+    options.forEach((t) => chips.push(el("span", { class: "tag filter", title: "Option", text: t })));
+    chipsEl.title = job.raw + (options.length ? " \u00b7 " + options.join(", ") : "");
     chipsEl.replaceChildren(...chips);
     document.title = job.raw + " - Deep Search";
-    queryTextEl.textContent = job.raw;
+    queryTextEl.textContent = chipsEl.title;
   }
 
   // ---- Conversations ----
@@ -208,85 +207,58 @@
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   }
-  function inEmailWhy(job, h, r) {
-    if (h.inEmail === "check") return "In the email, not in the preview: Outlook confirmed it (a search for this word, its forms and typos, among the emails found).";
-    const p = (job.passes || [])[r && r.pass];
-    const where = r && r.attachment ? "In the email or its attachment" : "In the email";
-    if (h.phrase) return where + ", not in the preview: every step searches \u201c" + h.term + "\u201d exactly, and found this email.";
-    if (p && (p.id === "any" || p.id === "anyUnquoted")) return where + ", not in the preview: \u201c" + p.label + "\u201d still requires your + words (or a form or likely typo of them).";
-    return where + ", not in the preview: the \u201c" + ((p && p.label) || "search") + "\u201d step only finds emails containing every word" +
-      (h.inEmail === "forms" || h.inEmail === "slice" ? " (or a form of it)" : h.inEmail === "typos" ? " (or a form or likely typo of it)" : "") + ".";
-  }
-  function hitsNodes(job, off, hits, r) {
-    const clip = !!(r && r.attachment);
-    const seen = new Set();
-    const okGroups = new Set(hits.filter((h) => h.kind || h.inEmail || h.attach).map((h) => h.group));
-    return hits.filter((h) => (seen.has(h.term) ? false : seen.add(h.term)))
-      .filter((h) => h.kind || h.inEmail || h.attach || !okGroups.has(h.group))
-      .map((h) => {
-        const label = h.phrase ? "\u201c" + h.term + "\u201d" : h.term;
-        if (h.kind) {
-          return el("span", {
-            class: "hit " + h.kind + (off.has(h.norm) ? " off" : ""),
-            title: (h.phrase ? "Exact phrase, " : "") + root.DeepScore.KIND_LABEL[h.kind] +
-              (h.count > 1 ? ", " + h.count + " times" : "") + (off.has(h.norm) ? " (switched off)" : ""),
-            text: label
-          });
-        }
-        if (h.attach) {
-          return el("span", {
-            class: "hit attach",
-            title: "Likely in an attachment: Outlook finds this email for the word, but not in its text."
-          }, [ic("attach"), label]);
-        }
-        if (h.inEmail) {
-          return el("span", { class: "hit inmail", title: inEmailWhy(job, h, r), text: label });
-        }
-        if (h.notInEmail) {
-          return el("span", {
-            class: "hit notin",
-            title: "Not in this email: Outlook searched the emails found for this word (with its forms and typos) and this one didn\u2019t come back.",
-            text: label
-          });
-        }
-        if (h.phrase) {
-          return el("span", {
-            class: "hit miss",
-            title: "Exact phrase not shown in the sender, subject or preview (may be further down the email body, or not present).",
-            text: label + " (not shown)"
-          });
-        }
-        return clip
-          ? el("span", {
-              class: "hit miss clip",
-              title: "Not in the sender, subject or preview. This email has an attachment: the word may be in it (or further down the email)."
-            }, [ic("attach"), label + "?"])
-          : el("span", {
-              class: "hit miss",
-              title: "Not in the sender, subject or preview. It may be further down the email, so it counts for little.",
-              text: label + "?"
-            });
-      });
-  }
-  function buildScoreWhy(r, p) {
-    const hits = Array.isArray(r.hits) ? r.hits : [];
-    const matched = hits.filter((h) => h.kind);
-    const inAttach = hits.filter((h) => !h.kind && h.attach);
-    const inMail = hits.filter((h) => !h.kind && !h.attach && h.inEmail);
-    const notIn = hits.filter((h) => !h.kind && !h.attach && h.notInEmail);
-    const missed = hits.filter((h) => !h.kind && !h.attach && !h.inEmail && !h.notInEmail);
-    const parts = [];
-    if (matched.length) {
-      const desc = matched.map((h) => h.term + " (" + root.DeepScore.KIND_LABEL[h.kind] + (h.count > 1 ? " ×" + h.count : "") + ")");
-      parts.push("Matched: " + desc.join(", ") + ".");
+  // Where a word is, and how it is known.
+  function whereWhy(job, h, r) {
+    const p = (job.passes || [])[r && r.pass] || {};
+    if (h.kind) {
+      return "In the " + root.DeepScore.placeLabel(h).replace("preview", "preview (start of the body)") + ": " + root.DeepScore.KIND_LABEL[h.kind] +
+        (h.count > 1 ? ", " + h.count + " times" : "");
     }
-    if (inAttach.length) parts.push("Likely in an attachment: " + inAttach.map((h) => h.term).join(", ") + ".");
-    if (inMail.length) parts.push("In the email but not in the preview: " + inMail.map((h) => h.term + " (" + (h.inEmail === "check" ? "confirmed by Outlook" : "the step that found it requires it") + ")").join(", ") + ".");
-    if (notIn.length) parts.push("Not in the email (Outlook checked): " + notIn.map((h) => h.term).join(", ") + ".");
-    if (missed.length) parts.push("Not visible in preview, unknown if in the email: " + missed.map((h) => h.term).join(", ") + ".");
+    if (h.place === "body") {
+      return "In the body, below the preview: " + (h.field ? "you asked for it there"
+        : "found by Outlook\u2019s body search" + (h.phrase ? ", exactly as written" : job.fuzzy === false ? "" : " (the word, a form, a synonym or a likely typo)"));
+    }
+    if (h.place === "attachment") return "Only in an attachment\u2019s name: found by Outlook\u2019s attachment search, not by its body search";
+    if (h.place === "file") return "Only inside an attached file: Outlook finds it, and the email was opened to validate, and its own text doesn\u2019t have it";
+    if (h.place === "unsure") {
+      return "In the body or inside the attached file: Outlook finds it but doesn\u2019t say which. " + (r && r.unread
+        ? "The email is unread, so it wasn\u2019t opened to check" : "Turn on \u201cOpen unclear emails to validate\u201d (More options) to have it checked");
+    }
+    if (h.place === "name") return "In an attachment\u2019s file name, as you asked";
+    if (h.place === "either") return "This word or one of its alternatives: the search requires one of them" + (h.field ? " in " + ({ subject: "the subject", body: "the body" }[h.field] || "an attachment\u2019s name") : "") + ", and Outlook doesn\u2019t say which";
+    if (h.place === "step" && job.status !== "running") {
+      return h.field === "subject" ? "In the subject, as you asked, past the part shown" : "In the email" + (h.clip ? " or an attachment" : "") + ": the step that found it requires it" +
+        (h.loose ? ", without the quotes, so it may be a longer word" : "") + ". Where exactly wasn\u2019t checked";
+    }
+    if (h.place === "notBody") return "Not in the sender, subject or body (Outlook\u2019s body search doesn\u2019t find it): it may be a recipient, or a detail of a calendar invitation";
+    if (h.place === "none") {
+      return "Not in the sender, subject, body or attachment" + (/^any/.test(p.id || "") && !h.must ? "" : /nquoted$/.test(p.id || "") && h.phrase
+        ? ": the step that found the email searches without quotes, so it matched a variant" : ": Outlook may have matched a recipient or an address");
+    }
+    if (job.status === "running") return "Not in the sender, subject or preview: body and attachment are searched at the end";
+    return "Not in the sender, subject or preview; body and attachment not searched (the search was stopped, or Outlook didn\u2019t answer)";
+  }
+  // Alternatives of an OR that aren't in the email are left out once one of them is.
+  function shownHits(hits) {
+    const seen = new Set(), ok = new Set(hits.filter(root.DeepScore.has).map((h) => h.group));
+    return hits.filter((h) => (root.DeepScore.has(h) || !ok.has(h.group)) && !seen.has(h.group + h.norm) && seen.add(h.group + h.norm));
+  }
+  const hitLabel = (h) => (h.phrase ? "\u201c" + h.term + "\u201d" : h.term);
+  function hitsNodes(job, off, hits, r) {
+    return shownHits(hits).map((h) => {
+      const cls = h.kind || { body: "inmail", unsure: "inmail", step: "inmail", either: h.field && h.field !== "body" && h.field !== "subject" ? "attach" : "inmail", attachment: "attach", file: "attach", name: "attach", none: "notin", notBody: "notin" }[h.place] || "miss";
+      return el("span", { class: "hit " + cls + (off.has(h.norm) ? " off" : ""), title: whereWhy(job, h, r) + (off.has(h.norm) ? " (switched off)" : "") + "." },
+        [cls === "attach" ? ic("attach") : null, el("span", { class: "hit-t", text: hitLabel(h) }), el("span", { class: "hit-at", text: root.DeepScore.placeLabel(h, job.status === "running") })].filter(Boolean));
+    });
+  }
+  // The score, word by word: where each word is and what it earns, then what changes the average.
+  function buildScoreWhy(job, r, p, off) {
+    const lines = shownHits(Array.isArray(r.hits) ? r.hits : []).map((h) =>
+      "\u2022 " + hitLabel(h) + " \u2014 " + whereWhy(job, h, r) + ". " + (off && off.has(h.norm) ? "Switched off: not counted" : h.weight ? h.points + "/100" : "A filter: not scored") + (h.weight > 1 && !(off && off.has(h.norm)) ? ", counts double" : ""));
+    if (lines.length && r.adjust) lines.push(r.adjust.map(([t, v]) => t[0].toUpperCase() + t.slice(1) + ": " + v).join("; ") + ".");
     const pLabel = passLabel(p, r);
-    if (pLabel) parts.push("Found by: " + pLabel + (r.occ ? " · " + r.occ + " total hit" + (r.occ === 1 ? "" : "s") : "") + ".");
-    return parts.join(" ") || "Matched your active filters.";
+    if (pLabel) lines.push("Found by: " + pLabel + ".");
+    return lines.join("\n") || "Matched your active filters.";
   }
 
   // Categories (labels) required at the top level of the query (never inside OR/NOT), cached per raw query.
@@ -310,7 +282,7 @@
     return (cachedCats = out);
   }
   function renderCards(ctx) {
-    const { wrap, list, ai, meName, attachOnly, when, job, groupBy, sort, fresh, off, threadView, collapsedGroups, openedGroups, onToggleThread, syncSortScope } = ctx;
+    const { wrap, list, ai, meName, when, job, groupBy, sort, fresh, off, threadView, collapsedGroups, openedGroups, onToggleThread, syncSortScope } = ctx;
     if (!wrap) return;
     if (!list.length) { wrap.replaceChildren(); return; }
     const bandName = (s) => s >= 75 ? "Strong matches (75+)" : s >= 50 ? "Good matches (50\u201374)" : s >= 25 ? "Partial matches (25\u201349)" : "Weaker matches (<25)";
@@ -362,11 +334,8 @@
       if (r.flagged) icons.push(ic("flag", { class: "ic flag", role: "img", "aria-label": "Flagged" }));
       if (r.important) icons.push(el("span", { class: "gn-imp", title: "High importance", text: "!" }));
 
-      const cardHits = (r.hits || []).filter((h) => h.kind || h.attach || h.inEmail);
-      const visibleHits = hitsNodes(job, off, cardHits.concat((r.hits || []).filter((h) => !h.kind && !h.attach && !h.inEmail && h.notInEmail)), r).slice(0, 5);
-      if (!visibleHits.length && attachOnly(r)) {
-        visibleHits.push(el("span", { class: "hit attach" }, [ic("attach"), "Likely in attachment"]));
-      }
+      const words = r.hits || [], inIt = words.filter(root.DeepScore.has);
+      const visibleHits = hitsNodes(job, off, inIt.concat(words.filter((h) => !root.DeepScore.has(h))), r).slice(0, 5);
       let statusBadge = null;
       if (r.cached === "earlier" && !r.confirmed) {
         statusBadge = el("span", {
@@ -405,7 +374,7 @@
             statusBadge,
             catChip(r),
             ...visibleHits,
-            el("span", { class: "gn-sc", title: "Score " + scoreNum + " / 100 \u2014 " + buildScoreWhy(r, p), text: String(scoreNum) })
+            el("span", { class: "gn-sc", title: "Score " + scoreNum + " / 100\n" + buildScoreWhy(job, r, p, off), text: String(scoreNum) })
           ])
         ])
       ]);

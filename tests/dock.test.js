@@ -52,6 +52,7 @@ async function test(name, fn) {
     assert.ok(Math.abs(await h() - full) < 4);
   });
   await test("a smaller window keeps the panel's buttons and the form's Search button in reach", async () => {
+    await ol.waitForFunction(() => !document.getElementById("m365-deep-search-dim"), null, { timeout: 60000 }); // the search is over
     const box = (sel) => ol.evaluate((sel) => { const r = document.getElementById("m365-deep-search-dock").shadowRoot.querySelector(sel).getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }, sel);
     const click = (a) => ol.evaluate((a) => document.getElementById("m365-deep-search-dock").shadowRoot.querySelector("[data-a=" + a + "]").click(), a);
     await click("grow");
@@ -67,6 +68,10 @@ async function test(name, fn) {
     await ol.setViewportSize({ width: 700, height: 360 });
     await ol.waitForTimeout(500);
     assert.ok(await form() <= (await box(".d")).top, "after resizing, form ends at " + await form());
+    // A search that ends asks for its panel to open again: not over the form in use.
+    await frame.evaluate(() => parent.postMessage({ dsDock: true, type: "expand" }, "*"));
+    await ol.waitForTimeout(300);
+    assert.ok(await form() <= (await box(".d")).top, "the panel stays closed under the open form");
     await ol.click("#m365-deep-search-btn");
     await ol.setViewportSize({ width: 1280, height: 800 });
     await click("toggle");

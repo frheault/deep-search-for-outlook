@@ -116,7 +116,12 @@
     if ((m = t.match(/^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$/))) {
       let a = +m[1], b = +m[2];
       let mo, d;
-      if (a > 12) { d = a; mo = b; } else if (b > 12) { mo = a; d = b; } else if (usOrder) { mo = a; d = b; } else { d = a; mo = b; }
+      if (a > 12) { d = a; mo = b; } else if (b > 12) { mo = a; d = b; } else {
+        // 12/11: Outlook's own date format may not follow the browser's language, but the weekday tells which it is.
+        const fits = (mm, dd) => weekday >= 0 && fixYear(m[3], mm - 1, dd).getDay() === weekday;
+        const monthFirst = fits(a, b) !== fits(b, a) ? fits(a, b) : usOrder;
+        mo = monthFirst ? a : b; d = monthFirst ? b : a;
+      }
       if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
       return at(fixYear(m[3], mo - 1, d));
     }

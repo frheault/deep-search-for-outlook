@@ -1,7 +1,10 @@
 if (typeof importScripts === "function") {
-  importScripts("dict.js", "shared.js", "linguistics.js", "outlook-parse.js", "query.js", "cache.js");
+  importScripts("dict.js", "shared.js", "linguistics.js", "outlook-parse.js", "query.js", "score.js", "cache.js");
   try { importScripts("debug.js"); } catch (e) { /* release build: no debug logging */ }
 }
+// Where a word can be: the body, an attachment's name, inside an attached file, body or file (not read), not in
+// the body, or in none of these.
+const PLACES = ["body", "attachment", "file", "unsure", "notBody", "none"];
 const logKeys = new Map(); // last progress state logged per job, so ticks don't flood the log
 const dlog = (ev, data) => { try { if (self.DSLog) self.DSLog.log("bg", ev, data); } catch (e) { /* never break the extension for a log */ } };
 
@@ -76,66 +79,55 @@ async function patchJob(id, patch) {
     // Late progress from a cancelled search is dropped (a restart sets `cancelled` explicitly).
     if (job.cancelled && !("cancelled" in patch)) return job;
     // The rows can be megabytes: read only for an update that uses them, not for every progress tick.
-    if (patch.newRows || patch.attachDone || patch.wordDone || patch.status === "done") job.rows = await getRows(id);
+    if (patch.newRows || patch.placeDone || patch.status === "done") job.rows = await getRows(id);
     if (patch.cancelled) { clearCacheCtx(id); activeOutlookJobs.delete(job.outlookTabId); }
     const ctx = patch.cancelled ? null : await loadCacheCtx(id);
     let ctxDirty = false;
     patch = Object.assign({}, patch);
     if (patch.newRows) {
-      if (ctx) { await annotateRows(ctx, patch.newRows); ctxDirty = true; }
+      if (ctx) { await annotateRows(ctx, patch.newRows, job); ctxDirty = true; }
       // Results stream in batches; keep the first copy of each email. An email shown from an
       // earlier search is replaced by the fresh copy, which confirms it still matches.
       const rows = job.rows || [];
       const at = new Map(rows.map((r, i) => [r.key, i]));
       patch.newRows.forEach((r) => {
         if (ctx) ctx.seenThisRun.add(r.key);
+        // One email known by its conversation's ID, or by that and its date (see rowKey in outlook-dom.js).
+        const bar = r.key.lastIndexOf("|"), twin = !at.has(r.key) && r.ts && (bar > 0 ? [r.key.slice(0, bar)] : [r.key + "|" + r.ts]).find((k) => at.has(k) && rows[at.get(k)].cached && rows[at.get(k)].ts === r.ts);
+        if (twin) { at.set(r.key, at.get(twin)); at.delete(twin); }
         if (!at.has(r.key)) { at.set(r.key, rows.length); rows.push(r); return; }
         const old = rows[at.get(r.key)];
         // Keep the strictest pass that found it (earlier passes rank higher).
         if (old.cached) rows[at.get(r.key)] = Object.assign(r, { confirmed: old.cached, isNew: false, pass: Math.min(old.pass, r.pass) },
-          old.wordsIn ? { wordsIn: old.wordsIn } : {}, old.wordsOut ? { wordsOut: old.wordsOut } : {}); // what a word check found earlier
+          !job.force && old.ts === (r.ts || null) && old.preview === r.preview ? { placed: r.placed || old.placed, places: r.places || old.places } : null);
         else if (r.pass < old.pass) { old.pass = r.pass; old.fallback = old.fallback && r.fallback; }
       });
       patch.rows = rows;
       patch.count = rows.length;
       delete patch.newRows;
     }
-    if (patch.attachDone) {
-      // Which emails have a word in an attachment: marked on the rows, scored on the results page.
-      const ad = patch.attachDone;
-      delete patch.attachDone;
-      const a = Object.assign({ terms: {}, unsupported: false }, job.attach || {});
-      if (ad.unsupported) a.unsupported = true;
-      else if (ad.unknown) a.unknown = (a.unknown || []).concat(ad.term);
-      else {
-        a.terms = Object.assign({}, a.terms, { [ad.term]: ad.keys.length });
-        const ks = new Set(ad.keys);
-        patch.rows = (patch.rows || job.rows || []).map((r) => ks.has(r.key)
-          ? Object.assign({}, r, { attachTerms: Array.from(new Set((r.attachTerms || []).concat(ad.term))) }) : r);
+    if (patch.placeDone) {
+      // Where Outlook says a word that doesn't show is: marked on the rows, scored on the results page.
+      const pd = patch.placeDone, check = (job.placeChecks || []).find((c) => c.id === pd.id);
+      delete patch.placeDone;
+      patch.stats = Object.assign({}, job.stats || {}, { searchesRun: ((job.stats && job.stats.searchesRun) || 0) + pd.searches });
+      if (check) {
+        const at = new Map();
+        PLACES.forEach((k) => pd[k].forEach((key) => at.set(key, k)));
+        const changed = [];
+        patch.rows = (patch.rows || job.rows || []).map((r) => {
+          const k = at.get(r.key);
+          if (!k) return r;
+          const n = Object.assign({}, r, { places: Object.assign({}, r.places, { [check.id]: k }) });
+          // Kept for a repeat search, except the answers that asking again may settle.
+          if (k !== "unsure" && k !== "notBody") { n.placed = Object.assign({}, r.placed, { [check.sig]: k }); if (n.hk) changed.push(n); }
+          return n;
+        });
+        const tally = { term: check.term, unknown: pd.unknown == null ? ((job.places || {})[check.id] || {}).unknown || 0 : pd.unknown };
+        PLACES.forEach((k) => { tally[k] = patch.rows.filter((r) => r.places && r.places[check.id] === k).length; });
+        patch.places = Object.assign({}, job.places, { [check.id]: tally });
+        if (changed.length && ctx) self.DSCache.rememberRows(changed).catch((e) => console.warn("cache", e)); // for a repeat search
       }
-      patch.attach = a;
-      patch.stats = Object.assign({}, job.stats || {}, { searchesRun: ((job.stats && job.stats.searchesRun) || 0) + 1 });
-    }
-    if (patch.wordDone) {
-      // Which emails Outlook confirmed contain a word (or a form or typo of it) that doesn't show in their
-      // row, and which it confirmed don't: marked on the rows, scored on the results page.
-      const wd = patch.wordDone;
-      delete patch.wordDone;
-      const w = Object.assign({}, job.words || {});
-      w[wd.term] = { confirmed: wd.confirmed.length, absent: wd.absent.length, unknown: !!wd.unknown };
-      const inS = new Set(wd.confirmed), outS = new Set(wd.absent);
-      const add = (list, t) => Array.from(new Set((list || []).concat(t)));
-      const drop = (list, t) => (list || []).filter((x) => x !== t);
-      const changed = [];
-      patch.rows = (patch.rows || job.rows || []).map((r) => {
-        const n = inS.has(r.key) ? Object.assign({}, r, { wordsIn: add(r.wordsIn, wd.term), wordsOut: drop(r.wordsOut, wd.term) })
-          : outS.has(r.key) ? Object.assign({}, r, { wordsOut: add(r.wordsOut, wd.term), wordsIn: drop(r.wordsIn, wd.term) }) : r;
-        if (n !== r && n.hk) changed.push(n);
-        return n;
-      });
-      if (changed.length && ctx) self.DSCache.rememberRows(changed).catch((e) => console.warn("cache", e)); // for a repeat search
-      patch.words = w;
-      patch.stats = Object.assign({}, job.stats || {}, { searchesRun: ((job.stats && job.stats.searchesRun) || 0) + 1 });
     }
     // A pass this search doesn't have (a late or malformed message) changes nothing.
     if (patch.passDone && !(patch.passDone.i >= 0 && patch.passDone.i < (job.passes || []).length)) delete patch.passDone;
@@ -336,7 +328,12 @@ const OTHER_ACCOUNT = "Outlook was reloaded or now shows another account or mail
 
 // ---------- repeat-search cache ----------
 const cacheCtx = new Map(); // jobId -> { mailbox, prep, seenThisRun, passState, days }
-async function annotateRows(ctx, rows) {
+// Words already placed in an email by an earlier search (row.placed) aren't asked again.
+function knownPlaces(job, r) {
+  const known = (job.placeChecks || []).filter((c) => r.placed && r.placed[c.sig]);
+  return known.length ? Object.assign(r, { places: Object.assign({}, r.places, Object.fromEntries(known.map((c) => [c.id, r.placed[c.sig]]))) }) : r;
+}
+async function annotateRows(ctx, rows, job) {
   await Promise.all(rows.map(async (r) => {
     r.hk = await self.DSCache.h(r.key);
     // New: this pass ran before in this mailbox, the email wasn't in any earlier result, and it is
@@ -347,7 +344,60 @@ async function annotateRows(ctx, rows) {
       r.isNew = true; r.newSince = pp.prior.t;
     }
   }));
+  if (!job.force) {
+    const mem = new Map((await self.DSCache.rowsFor(rows.map((r) => r.hk))).map((m) => [m.hk, m]));
+    rows.forEach((r) => {
+      const m = mem.get(r.hk);
+      if (m && m.placed && m.ts === (r.ts || null) && m.preview === r.preview) { r.placed = m.placed; knownPlaces(job, r); }
+    });
+  }
   await self.DSCache.rememberRows(rows);
+}
+
+// What the Outlook tab asks once the steps are done: for each word, the emails where it doesn't show and
+// isn't placed yet. strict: the step that found the email requires the word, so it is somewhere in it.
+// control: emails showing the word in their text, which a body search must list.
+// canary: a day when an email found needs nothing, and none does (see checkPlaces in content.js).
+function placeNeeds(job, rows, settings) {
+  const passes = job.passes || [], id = (r) => (passes[r.pass] || {}).id || "";
+  // The results page's own reading of each row decides what shows, so no word is left without an answer.
+  const info = self.DeepScore.extractTerms(job.raw, settings, job.suggestions);
+  const shown = rows.map((r) => new Map(self.DeepScore.scoreRow(r, info, id(r)).hits.filter((h) => !h.field || h.field === "body")
+    .map((h) => [self.DeepSearch.placeId(h.term, h.phrase), h])));
+  const words = (job.placeChecks || []).map((c) => {
+    const need = [], control = [], allFallback = rows.every((r) => r.fallback);
+    rows.forEach((r, i) => {
+      const h = shown[i].get(c.id);
+      if (!h) return;
+      const strict = !r.fallback && !c.inOr && (c.must || !/^any/.test(id(r)));
+      if (h.kind) {
+        if (h.kind === "exact" && h.seenIn.includes("preview")) control.push(r.key);
+      } else if (!(r.places && r.places[c.id])) {
+        if (c.inBody && strict && !r.attachment) return; // body:word, and no file it could be in instead
+        // out: found by the plain-word retry only, so it may not match the scope and its absence proves nothing.
+        need.push({ key: r.key, clip: !!r.attachment, strict, out: !!r.fallback && !allFallback });
+      }
+    });
+    return { id: c.id, term: c.term, any: c.any, need, control };
+  }).filter((w) => w.need.length);
+  const day = (r) => { const d = new Date(r.ts); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+  const canary = (list) => {
+    const keys = new Set(list.flatMap((w) => w.need.map((n) => n.key)));
+    const busy = new Set(rows.filter((r) => r.ts && keys.has(r.key)).map(day));
+    const r = rows.find((x) => x.ts && !keys.has(x.key) && !busy.has(day(x)));
+    return r ? { key: r.key, day: day(r) } : null;
+  };
+  words.forEach((w) => { w.canary = canary([w]); });
+  // The loosest step that found something, without its exclusions: every email found matches it. (Steps
+  // exclude differently: NOT "cv" keeps an email with "CVs" that NOT cv drops.)
+  const used = rows.map((r) => r.pass).filter((p) => passes[p] && passes[p].id !== "slice");
+  const scope = passes[used.length ? Math.max(...used) : passes.findIndex((p) => p.id !== "slice")];
+  // The step without quotes finds emails that a later step, with its quotes back, doesn't: scope then has none.
+  let kql = scope ? self.DeepSearch.dropExclusions(scope.kql) || scope.kql : "";
+  if (used.some((p) => /nquoted$/.test(passes[p].id))) kql = self.DeepSearch.stripWordQuotes(kql);
+  // Any email with a date: a list that must have that day's emails shows whether Outlook answered.
+  const dated = rows.find((r) => r.ts && !r.fallback);
+  return { words, probe: dated ? { key: dated.key, day: day(dated) } : null, read: settings.readUnclear !== false, unread: rows.filter((r) => r.unread).map((r) => r.key), canary: canary(words), scope: kql, fallback: rows.length > 0 && rows.every((r) => r.fallback) };
 }
 
 // Shows the results page as a bottom dock in an Outlook tab. false if that tab can't host it
@@ -426,19 +476,8 @@ async function startJob({ raw, sourceTabId, reportTabId, dockTabId, history, fol
   // A date that doesn't exist (2026-02-31) is not searched: Outlook would quietly search another period.
   const badDates = query.badDates || [];
   const passes = badDates.length ? [] : self.DeepSearch.buildPasses(raw, settings, { history: years, fuzzy });
-  // After the search, one search per word family (word, forms, synonyms, typos) limited to the emails
-  // found: which emails contain a word that doesn't show in their row.
-  const wordChecks = settings.checkWords === false ? [] : self.DeepSearch.wordFamilies(raw, settings, { fuzzy });
-  // Words (and phrases) to look for in attachments once the search is done, when they don't show.
-  // Extra searches, so only when "Check which words are likely in attachments" is turned on in Settings.
-  const attachChecks = !passes.length || settings.checkAttachments !== true || /\bhasattachments?\s*:\s*(no|false)\b/i.test(raw) ? [] :
-    Array.from(new Set(query.explain.filter((e) => /^(word|must)$/.test(e.kind) && (!/:/.test(e.text)))
-      .map((e) => e.text.replace(/^"|"$/g, "").trim()).filter((t) => t.length >= 3 && !/[*"]/.test(t))))
-      .slice(0, 4).map((t) => ({ term: t, kql: "(" + passes[0].kql + ') AND body:"' + t + '"' }));
-  // Outlook's attachment: looks at attachment names, not their contents. body: looks only at the
-  // email's text, so an email from the first pass that has an attachment but doesn't come back with
-  // body:"word" has the word in its attachment. (If Outlook ignored body:, every email would come back
-  // and nothing would be marked.)
+  // Words to look for in the body, then in attachments, of the emails where they don't show.
+  const placeChecks = !passes.length || settings.checkWords === false ? [] : self.DeepSearch.placeChecks(raw, settings, { fuzzy });
   // "Did you mean": words that aren't in the dictionary, with the closest common word (within 1 typo,
   // matching what the typo pass actually searches in Outlook).
   const suggestions = [];
@@ -458,9 +497,9 @@ async function startJob({ raw, sourceTabId, reportTabId, dockTabId, history, fol
     id, raw, kql: query.kql, passes, suggestions, folder, form: form || null, formAt: Date.now(), cancelled: false, mailbox,
     status: "running", phase: "start", progress: 2, outlookHidden: false,
     count: 0, rows: [], started: Date.now(), finished: null, error: null,
-    truncated: false, fallbacks: [], outlookCorrected: null, cache: null, history: years, fuzzy, force: !!force,
-    stoppedByUser: false, reusedAt: null, order: null, passInfo: {}, passStep: null, attachChecks, attach: null,
-    wordChecks, words: null, anyWords: !!anyWords,
+    truncated: false, fallbacks: [], outlookCorrected: null, searchedIn: null, cache: null, history: years, fuzzy, force: !!force,
+    stoppedByUser: false, reusedAt: null, order: null, passInfo: {}, passStep: null,
+    placeChecks, places: null, anyWords: !!anyWords,
     stats: { searchesRun: 0, emailsScanned: 0, cachedCount: 0 },
     // Searching period by period needs room for more results.
     max: years ? Math.max(600, Number(settings.maxResults) || 300) : Number(settings.maxResults) || 300
@@ -561,7 +600,7 @@ async function runCollect(id, sourceTabId, settings) {
         probe = self.DeepSearch.quickCheckFor(qi.map((i) => passes[i]), qi.map((i) => lastStepped[i]), sessionAt, Date.now());
       }
       await saveCacheCtx(id, ctx);
-      const shown = prep.cachedRows;
+      const shown = prep.cachedRows.map((r) => knownPlaces(job, r));
       // Show what we already know straight away; the search then confirms it and adds new mail.
       await patchJob(id, { rows: shown, count: shown.length,
         stats: { searchesRun: 0, emailsScanned: 0, cachedCount: shown.length },
@@ -616,7 +655,7 @@ async function runCollect(id, sourceTabId, settings) {
   // The content script reports progress and results with "jobProgress" messages.
   try {
     dlog("quickCheck", { id, probe: probe ? { kql: probe.kql, since: probe.since } : null });
-    await chrome.tabs.sendMessage(tabId, { type: "collect", jobId: id, passes, order, max: job.max, attach: job.attachChecks || [], words: job.wordChecks || [], anyWords: !!job.anyWords, probe });
+    await chrome.tabs.sendMessage(tabId, { type: "collect", jobId: id, passes, order, max: job.max, places: (job.placeChecks || []).length > 0, anyWords: !!job.anyWords, probe });
   } catch (e) {
     await patchJob(id, { status: "error", error: "Lost contact with the Outlook tab. Reload Outlook and try again." });
   }
@@ -737,6 +776,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (typeof rawPt.phase === "string") pt.phase = rawPt.phase.slice(0, 40);
     if (typeof rawPt.status === "string" && /^(running|done|error)$/.test(rawPt.status)) pt.status = rawPt.status;
     if (typeof rawPt.error === "string") pt.error = rawPt.error.slice(0, 400);
+    if (typeof rawPt.searchedIn === "string") pt.searchedIn = rawPt.searchedIn.slice(0, 80);
     if (typeof rawPt.outlookCorrected === "string") pt.outlookCorrected = rawPt.outlookCorrected.slice(0, 120);
     if (typeof rawPt.me === "string" && rawPt.me.trim()) pt.me = rawPt.me.trim().slice(0, 120);
     if (typeof rawPt.progress === "number" && Number.isFinite(rawPt.progress)) pt.progress = Math.max(0, Math.min(100, rawPt.progress));
@@ -788,14 +828,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         suggested: !!d.suggested
       };
     }
-    if (rawPt.wordDone && typeof rawPt.wordDone === "object" && typeof rawPt.wordDone.term === "string") {
-      const d = rawPt.wordDone, ks = (a) => Array.isArray(a) ? a.filter((k) => typeof k === "string").slice(0, 2000).map(clipKey) : [];
-      pt.wordDone = { term: d.term.slice(0, 100), confirmed: ks(d.confirmed), absent: ks(d.absent), unknown: !!d.unknown };
-    }
-    if (rawPt.attachDone && typeof rawPt.attachDone === "object" && typeof rawPt.attachDone.term === "string") {
-      const d = rawPt.attachDone;
-      pt.attachDone = { term: d.term.slice(0, 100), unsupported: !!d.unsupported, unknown: !!d.unknown,
-        keys: Array.isArray(d.keys) ? d.keys.filter((k) => typeof k === "string").slice(0, 2000).map(clipKey) : [] };
+    if (rawPt.placeDone && typeof rawPt.placeDone === "object" && typeof rawPt.placeDone.id === "string") {
+      const d = rawPt.placeDone, ks = (a) => Array.isArray(a) ? a.filter((k) => typeof k === "string").slice(0, 2000).map(clipKey) : [];
+      const n = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v)) || 0));
+      pt.placeDone = Object.assign({ id: d.id.slice(0, 200), unknown: d.unknown == null ? null : n(d.unknown, 2000), searches: n(d.searches, 5) },
+        Object.fromEntries(PLACES.map((k) => [k, ks(d[k])])));
     }
     const logKey = [pt.phase, pt.passIndex, pt.status, pt.error, pt.stoppedByUser].join("|");
     const worth = pt.status || pt.error || pt.passDone || pt.newRows || pt.fallbacks || logKeys.get(msg.jobId) !== logKey;
@@ -817,6 +854,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({ ok: true });
     }).catch((e) => { dlog("jobProgress.error", { id: msg.jobId, error: String((e && e.message) || e) }); sendResponse({ ok: false }); });
+    return true;
+  }
+  if (msg.type === "placeNeeds" && typeof msg.jobId === "string") {
+    getJobMeta(msg.jobId).then(async (job) => {
+      if (!job || job.cancelled || !sender.tab || job.outlookTabId !== sender.tab.id) return sendResponse(null);
+      await (writeQueue.get(msg.jobId) || Promise.resolve()).catch(() => {}); // the last emails found are being saved
+      sendResponse(placeNeeds(job, await getRows(msg.jobId), await getSettings()));
+    }).catch(() => sendResponse(null));
     return true;
   }
   if (msg.type === "downloadDebugLog") {

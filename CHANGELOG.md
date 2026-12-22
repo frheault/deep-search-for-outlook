@@ -1,13 +1,29 @@
 # Changelog
 
 ## 4.2.0
+- Each word on a result now says where it is: subject, sender, preview, body, attachment name, or in an attached file. Words that don't show are looked up with separate body and attachment searches, only for the emails that need it.
+- Every search now covers all folders: started from a folder such as Sent Items, Outlook searched only that one. If Outlook refuses, the results page says which folder was searched.
+- A search that finishes no longer opens its results panel over the search form when you are using it.
+- Checking the body or attachments says for how many emails; Settings explains what **Collect up to** counts.
+- The README, usage guide and Settings say that the extension is made for English and French only.
+- New option **Open unclear emails to validate** (on by default): Outlook's body search also finds words inside attached files without saying so. When that leaves a doubt, the email is opened in the Outlook tab to see if the word is in its text. Unread emails are not opened, and the text is not kept. Off is faster, and those words are marked `body or attachment`.
+- Emails whose required word, or all words, are only in an attachment are left out, unless **Include when found in attachment** is ticked. The setting "Check which words are likely in attachments" is gone: it is always checked.
+- The score's tooltip explains it word by word: where the word is, what it earns, and what changes the average.
+- A quoted word found by the step without quotes no longer counts as present unless Outlook finds it exactly.
+- More options: **Look in** can be limited to attachment names, and **Attachment name** takes extensions (`.pdf`), searched exactly.
+- The summary at the top names its filters (`from: marie`), joins alternatives (`a or b`) and shows the form's options.
 - From with a full name (`Marie Tremblay`): emails found by the plain-word retry are no longer all hidden as "not from" that person; the whole name is checked, in any order.
 - Accounts: results are kept apart by the account's email address (hashed, in memory) instead of its display name, so two accounts with the same name never share results. If the address can't be read (folder pane hidden), results are reused only until Outlook reloads.
 - Searches with a relative date (`received:today`, `"last week"`) run again on another day instead of showing the earlier day's results.
 - `from: marie` (with a space) works like `from:marie`; a field with nothing after it is ignored.
 - Unread, flagged and attachment come from the row's own markers, no longer from words in the email ("non lucratif", "flagged").
+- `from: -"Marie Tremblay"` excludes that sender (it was searched as the word Tremblay).
+- `from:marie marie` and `budget +"budget"` keep both parts: a word asked for in a field, or with quotes, is no longer merged with the plain one.
+- **Look in: Body only** and **Attachment name** with several choices (`report.xlsx, .pdf`) are scored and labelled as such, and their emails no longer hidden or marked down; `.pdf` no longer highlights "pdf" in the text.
+- The summary shows excluded recipients and categories, and **Score using** counts words found in the body or an attachment.
+- Dates such as `Fri 12/11/2026` are read by their weekday when Outlook's date format differs from the browser's language.
 - Dates: `Mar 3` is read as March 3 (it was dropped as "mardi"); "Yesterday" and weekdays are right around clock changes; the CSV export uses local time, as on the page.
-- Excluding `-art` hides "art" and "arts", no longer "article" (`-art*` still does).
+- Excluding `-art` hides "art" and "arts", no longer "article" (`-art*` still does). The same for every word, known or not: `-git` no longer hides "GitHub".
 - An optional word no longer makes a search with a quoted required word find fewer emails: "Any of your words" also runs without the quotes.
 - A slow first search is waited for: Outlook's "Searching..." message was taken for "no results" after 2 to 4 seconds, and that step's emails were skipped.
 - With Outlook's "Do not group messages" layout, emails of one conversation are no longer merged into one result.

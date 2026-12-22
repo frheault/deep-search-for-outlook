@@ -94,22 +94,22 @@ const P = {
   "Lena Fischer": "#e3008c", "Diego Alvarez": "#986f0b", "Research Office": "#004e8c", "Hannah Kim": "#00b7c3",
   "Facilities": "#69797e", "Omar Haddad": "#a4262c"
 };
-// d = days ago. att = text inside the attachments (searched, never shown in the list).
+// d = days ago. att = names of the attached files; file = words inside them (body: finds them, as in Outlook); more = the body below the preview (both searched, never shown in the list).
 const MAIL = [
-  { f: "Priya Nair", to: "Alex Morgan", s: "Q3 budget forecast: final numbers", b: "Hi team, the final budget forecast for Q3 is attached. Marketing moved up 4% and travel is down; the forecast still lands under the cap.", d: 2, att: "Q3 forecast workbook budget lines", folder: "Inbox", unread: true },
+  { f: "Priya Nair", to: "Alex Morgan", s: "Q3 budget forecast: final numbers", b: "Hi team, the final budget forecast for Q3 is attached. Marketing moved up 4% and travel is down; the forecast still lands under the cap.", d: 2, att: "Q3-budget-forecast.xlsx", folder: "Inbox", unread: true },
   { f: "Marie Tremblay", to: "Alex Morgan", s: "Budget forecast review on Thursday", b: "Can we go over the budget forecast before Thursday's meeting? I left comments on the hiring line and the equipment budget.", d: 4, folder: "Inbox" },
   { f: "Alex Morgan", to: "Marie Tremblay", s: "Re: Budget forecast review on Thursday", b: "Thursday works. I'll bring the updated forecast and the travel budget so we can close the open questions.", d: 4, folder: "Sent Items" },
   { f: "Bob Martin", to: "Alex Morgan", s: "Forecasting the 2027 budgets", b: "First pass at the 2027 budgets. The forecasting model now includes the two new hires and the cloud contract.", d: 9, folder: "Finance" },
   { f: "Jordan Lee", to: "Alex Morgan", s: "Lab forecast draft", b: "Here is the draft forecast for the lab, with the consumables budget split by month. Shout if a line looks off.", d: 13, folder: "Lab" },
-  { f: "Camille Roy", to: "Alex Morgan", s: "Grant renewal package", b: "Everything for the renewal is attached: CVs, support letters and the financial plan. Deadline is the 15th.", d: 16, att: "renewal application budget forecast personnel equipment 2027 2028", folder: "Grants" },
-  { f: "Sam Okafor", to: "Alex Morgan", s: "Board slides for Monday", b: "Slides for Monday are attached. Page 6 has the forecast you asked for, the rest is unchanged since last time.", d: 20, att: "board update budget variance", folder: "Inbox" },
+  { f: "Camille Roy", to: "Alex Morgan", s: "Grant renewal package", b: "Everything for the renewal is attached: CVs, support letters and the financial plan. Deadline is the 15th.", d: 16, att: "Renewal-budget-forecast-2027.xlsx support-letters.pdf", folder: "Grants" },
+  { f: "Sam Okafor", to: "Alex Morgan", s: "Board slides for Monday", b: "Slides for Monday are attached. Page 6 has the forecast you asked for, the rest is unchanged since last time.", d: 20, att: "board-slides.pptx", more: "The budget variance is on page 9.", folder: "Inbox" },
   { f: "Finance Office", to: "Alex Morgan", s: "Monthly budget report: November", b: "The November budget report is ready. Spending is on track against the forecast; two cost centres need a note.", d: 24, folder: "Finance" },
-  { f: "Marie Tremblay", to: "Alex Morgan", s: "Estimate for the new microscope", b: "The vendor's estimate came in under budget, so we can order before year end if you approve.", d: 31, folder: "Lab" },
+  { f: "Marie Tremblay", to: "Alex Morgan", s: "Estimate for the new microscope", b: "The vendor's estimate came in under budget, so we can order before year end if you approve.", more: "I updated the lab forecast with the new price.", d: 31, folder: "Lab" },
   { f: "Priya Nair", to: "Alex Morgan", s: "Prévision budgétaire 2027", b: "Voici la prévision budgétaire pour 2027, avec les hypothèses de recrutement et le budget de déplacement.", d: 38, folder: "Finance" },
-  { f: "Lena Fischer", to: "Alex Morgan", s: "Travel budget for the conference", b: "Is there budget left for two students to attend the conference in May? Flights are cheaper if we book now.", d: 45, folder: "Inbox" },
-  { f: "Diego Alvarez", to: "Alex Morgan", s: "Updated sales forecast", b: "Attached is the updated sales forecast. Q1 looks slower than planned but Q2 should catch up.", d: 52, att: "sales forecast regions", folder: "Inbox" },
+  { f: "Lena Fischer", to: "Alex Morgan", s: "Travel budget for the conference", b: "Is there budget left for two students to attend the conference in May? Flights are cheaper if we book now.", more: "The spring forecast had room for it.", d: 45, folder: "Inbox" },
+  { f: "Diego Alvarez", to: "Alex Morgan", s: "Updated sales forecast", b: "Attached is the updated sales forecast. Q1 looks slower than planned but Q2 should catch up.", d: 52, att: "sales-budget-by-region.xlsx", folder: "Inbox" },
   { f: "Alex Morgan", to: "Finance Office", s: "Question about the forecast template", b: "Which tab of the forecast template should the grant budget go in? The instructions mention both.", d: 58, folder: "Sent Items" },
-  { f: "Research Office", to: "Alex Morgan", s: "Reminder: annual reports due", b: "Annual reports are due at the end of the month. Please include spending to date and a short narrative.", d: 63, att: "report template budget section", folder: "Inbox" },
+  { f: "Research Office", to: "Alex Morgan", s: "Reminder: annual reports due", b: "Annual reports are due at the end of the month. Please include spending to date and a short narrative.", d: 63, att: "annual-report-template.docx", file: "budget forecast table", folder: "Inbox" },
   { f: "Hannah Kim", to: "Alex Morgan", s: "Lunch on Friday?", b: "Free for lunch on Friday? The new place across the street opened this week.", d: 3, folder: "Inbox", unread: true },
   { f: "Facilities", to: "Alex Morgan", s: "Building maintenance this weekend", b: "Power will be off on the third floor on Saturday from 8 to 12. Please shut down lab computers on Friday.", d: 5, folder: "Inbox" },
   { f: "Omar Haddad", to: "Alex Morgan", s: "Seminar speaker confirmed", b: "Our speaker for the January seminar confirmed. I booked the large room and will send the poster next week.", d: 7, folder: "Inbox" },
@@ -125,8 +125,8 @@ MAIL.forEach((m, i) => { m.id = i; m.date = new Date(NOW.getTime() - m.d * 864e5
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 const words = (s) => norm(s).split(/[^a-z0-9]+/).filter(Boolean);
 const FIELDS = {
-  from: (m) => m.f, to: (m) => m.to, subject: (m) => m.s, body: (m) => m.b,
-  "": (m) => [m.f, m.to, m.s, m.b, m.att || ""].join(" ")
+  from: (m) => m.f, to: (m) => m.to, subject: (m) => m.s, body: (m) => m.b + " " + (m.more || "") + " " + (m.file || ""), attachment: (m) => m.att || "",
+  "": (m) => [m.f, m.to, m.s, m.b, m.more || "", m.att || "", m.file || ""].join(" ")
 };
 // Tiny KQL: OR binds loosest, AND (or juxtaposition) next, then NOT / -.
 function tokenize(q) {
@@ -181,6 +181,7 @@ function leaf(fld, t) {
     if (fld === "participants" || fld === "cc") fld = "to";
     else return () => true;
   }
+  if (fld === "received") return (m) => fmt(m.date) === t;
   if (fld && !FIELDS[fld]) return () => false;           // unknown field: nothing (like category:)
   const get = FIELDS[fld] || FIELDS[""];
   const phrase = /^".*"$/.test(t);
@@ -224,7 +225,8 @@ function row(m) {
     const r = document.getElementById("reading"); r.className = "open";
     r.innerHTML = "<h2></h2><div class=meta></div><div class=body></div>";
     r.querySelector("h2").textContent = m.s; r.querySelector(".meta").textContent = m.f + " to " + m.to + " · " + full(m.date);
-    r.querySelector(".body").textContent = m.b;
+    r.querySelector(".body").id = "UniqueMessageBody_" + m.id;
+    r.querySelector(".body").textContent = m.b + (m.more ? "\n" + m.more : "");
   };
   return el;
 }

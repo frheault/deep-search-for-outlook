@@ -118,6 +118,7 @@
       el("h4", { text: "Where and when" }),
       helpTable([
         [[code("subject:invoice")], ["Only in the subject (also ", code("body:"), ")"]],
+        [[code("attachment:.pdf")], ["In an attachment's name"]],
         [[code("from:marie"), " ", code("to:bob")], ["Sender or recipient"]],
         [[code('received:"last week"')], ["today, yesterday, this/last week, month, year"]],
         [[code("received>=2026-01-01")], ["On or after a date (", code("<="), " before)"]],
@@ -265,9 +266,9 @@
     const more = el("details", { class: "dsf-more" });
     more.appendChild(el("summary", { text: "More options" }));
     const moreGrid = el("div", { class: "dsf-grid" });
-    selectRow(moreGrid, "where", "Look in", [["all", "Anywhere"], ["subject", "Subject only"], ["body", "Body only"]]);
+    selectRow(moreGrid, "where", "Look in", [["all", "Anywhere"], ["subject", "Subject only"], ["body", "Body only"], ["attachment", "Attachment names only"]]);
     [["category", "Category", "Finance, Red category", "Outlook category name. Commas or OR = either, AND = both, -name = exclude."],
-     ["attachName", "Attachment name", "report.xlsx, budget.pdf", "Attachment filename or part of it. Commas or OR = either, AND = both, -name = exclude."]].forEach(([name, label, ph, tip]) => {
+     ["attachName", "Attachment name", "report.xlsx, .pdf", "Attachment file name, part of it, or an extension (.pdf). Commas or OR = either, AND = both, -name = exclude."]].forEach(([name, label, ph, tip]) => {
       const id = "dsf-" + name + "-" + ++uid;
       inputs[name] = el("input", { type: "text", id, placeholder: ph, title: tip });
       moreGrid.append(el("label", { for: id, text: label, title: tip }), inputs[name]);
@@ -280,23 +281,22 @@
     ]);
     inputs.inAttach = el("input", { type: "checkbox" });
     inputs.inAttach.checked = false;
-    const attachSpacer = el("span", { hidden: "" });
-    const attachWrap = el("div", { class: "dsf-checks", hidden: "" }, [
-      el("label", { title: "Off by default. Include emails where your words are only in an attachment (not in the email's text), labelled Likely in attachment. You can also change it on the results page." },
+    const attachWrap = el("div", { class: "dsf-checks" }, [
+      el("label", { title: "Off by default. Include emails where a required word, or all your words, are only in an attachment and not in the email itself. You can also change it on the results page." },
         [inputs.inAttach, document.createTextNode("Include when found in attachment")])
     ]);
-    moreGrid.append(el("span"), fuzzyWrap, attachSpacer, attachWrap);
-    const syncAttachOpt = (on) => { attachSpacer.hidden = attachWrap.hidden = !on; };
-    let onAttachChanged = null;
+    // Kept as a setting (also in Settings), as it is a choice about how to search, not what to search.
+    const readBox = el("input", { type: "checkbox" });
+    readBox.checked = true;
+    const readWrap = el("div", { class: "dsf-checks" }, [
+      el("label", { title: "On by default. Outlook finds words inside attached files without saying so. When that leaves a doubt, the email is opened in Outlook to see if the word is in its text: exact, but slower. Unread emails are not opened. Off: faster, and those words are marked \u201cbody or attachment\u201d." },
+        [readBox, document.createTextNode("Open unclear emails to validate (exact, slower)")])
+    ]);
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.sync) {
-      try { chrome.storage.sync.get("checkAttachments", (s) => syncAttachOpt(!!(s && s.checkAttachments))); } catch (e) { /* ignore */ }
-      if (chrome.storage.onChanged) {
-        onAttachChanged = (ch, area) => {
-          if (area === "sync" && ch.checkAttachments) syncAttachOpt(!!ch.checkAttachments.newValue);
-        };
-        chrome.storage.onChanged.addListener(onAttachChanged);
-      }
+      try { chrome.storage.sync.get("readUnclear", (s) => { void chrome.runtime.lastError; readBox.checked = !(s && s.readUnclear === false); }); } catch (e) { /* reloaded */ }
+      readBox.addEventListener("change", () => { try { chrome.storage.sync.set({ readUnclear: readBox.checked }); } catch (e) { /* reloaded */ } });
     }
+    moreGrid.append(el("span"), fuzzyWrap, el("span"), attachWrap, el("span"), readWrap);
     more.appendChild(moreGrid);
 
     // Live-filtered past search history strip (inside More options).
@@ -472,12 +472,7 @@
     form.addEventListener("keydown", (e) => e.stopPropagation()); // keep Outlook's shortcuts out
     update();
     loadHistory();
-    const dispose = () => {
-      if (onAttachChanged && typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
-        try { chrome.storage.onChanged.removeListener(onAttachChanged); } catch (e) { /* ignore */ }
-        onAttachChanged = null;
-      }
-    };
+    const dispose = () => {}; // nothing listens outside the form
     return { focus: () => inputs.words.focus(), values, reloadHistory: loadHistory, dispose };
   }
 

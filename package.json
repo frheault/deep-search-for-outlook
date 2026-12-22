@@ -7,12 +7,13 @@
   "scripts": {
     "test": "node tests/unit.test.js && node tests/background.test.js",
     "lint": "eslint .",
-    "test:all": "npm test && npm run test:smoke && npm run test:e2e && npm run test:dock",
+    "test:all": "npm test && npm run test:smoke && npm run test:places && npm run test:e2e && npm run test:dock",
     "test:e2e": "node tests/e2e.test.js",
     "test:smoke": "node tests/smoke.test.js",
     "build": "bash scripts/build.sh",
     "build:debug": "bash scripts/build.sh all --debug",
     "lint:amo": "node -e 'const v = require(\"./extension/manifest.json\").version; const r = require(\"child_process\").spawnSync(\"npx\", [\"--no-install\", \"addons-linter\", \"--warnings-as-errors\", `dist/deep-search-for-ms365-${v}-firefox.zip`], { stdio: \"inherit\" }); if (r.error) console.error(r.error.message); process.exit(r.status === 0 ? 0 : 1);'",
+    "test:places": "node tests/places.test.js",
     "test:dock": "node tests/dock.test.js"
   },
   "devDependencies": {

@@ -87,7 +87,7 @@
             <label class="flagopt" title="Keep only emails you flagged for follow-up."><input type="checkbox" id="flag_flagged"> Flagged</label>
             <label class="flagopt" title="Keep only emails marked high importance (the red ! in Outlook's list)."><input type="checkbox" id="flag_important"> Important</label>
           </div>
-          <label class="flagopt pop-extra" id="attachOnlyWrap" hidden title="Emails where your words don't show in the text and Outlook finds them for these words, so most likely in an attachment (a CV, a grant, a report): labelled Likely in attachment. Off by default; tick to include them. Set the default in the search form under More options."><input type="checkbox" id="includeAttach"> <span id="attachOnlyText"></span></label>
+          <label class="flagopt pop-extra" id="attachOnlyWrap" hidden title="Emails where a required word, or all your words, are only in an attachment (a CV, a grant, a report) and not in the email itself. Off by default; tick to include them. Set the default in the search form under More options."><input type="checkbox" id="includeAttach"> <span id="attachOnlyText"></span></label>
           <label class="flagopt mismatch pop-extra" id="mismatchWrap" hidden title="When Outlook found nothing with all your filters, the search was retried as plain words, which ignores From, To and the other filters. Emails from that retry that clearly don't match (wrong sender, or missing a filter) are hidden. Tick to show them anyway."><input type="checkbox" id="showMismatch"> <span id="mismatchText"></span></label>
         </div>
         <div class="pop-sec">
@@ -104,7 +104,7 @@
         <div class="pop-sec termbar" id="termbar" hidden>
           <span class="pop-heading termbar-label has-tip" tabindex="0" aria-describedby="scoreUsingTip">Score using<span class="tip-q" aria-hidden="true">?</span><span class="tip-pop" id="scoreUsingTip" role="tooltip">Click a word chip to leave it out of the score without searching again. Emails matching only turned-off words turn grey.</span></span>
           <span id="termChips" class="term-chips"></span>
-          <label class="hidegrey" title="Greyed emails are the ones whose only visible matches are words you switched off under Score using. Tick to remove them from the list. Does nothing while every word is switched on."><input type="checkbox" id="hideGrey"> Hide greyed emails</label>
+          <label class="hidegrey" title="Greyed emails are the ones whose only matching words are ones you switched off under Score using. Tick to remove them from the list. Does nothing while every word is switched on."><input type="checkbox" id="hideGrey"> Hide greyed emails</label>
         </div>
       </div>
     </div>
@@ -121,7 +121,7 @@
     <span title="A longer word that starts with the same root (segment for segmentation). Counts less."><mark class="k-stem">same root</mark></span>
     <span title="Your word inside a longer word or filename (recobundle inside BoctiAging_recobundle_output)."><mark class="k-part">part of word</mark></span>
     <span title="A word one or two letters away from yours (bugdet for budget). Counts least."><mark class="k-fuzzy">typo</mark></span>
-    <span title="Outlook finds the email for this word, but the word is not in its text: most likely in an attachment. Counts less than a word you can see."><span class="hit attach legend-chip" id="legendAttach"></span></span>
+    <span title="This word is in an attachment's name or inside an attached file, and not in the email's body. Counts less than a word in the email."><span class="hit attach legend-chip" id="legendAttach"></span></span>
     <span class="legend-hint" id="legendHint">Select a card to open it in Outlook</span>
   </p>
   <div class="results-pane">

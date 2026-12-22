@@ -343,7 +343,7 @@
     if (e.data.type === "ready") { if (dock.ready) dock.ready(true); }
     else if (e.data.type === "painted") { clearTimeout(dock.paintTimer); dock.box.classList.add("painted"); }
     else if (e.data.type === "collapse") dock.setMin(true);
-    else if (e.data.type === "expand") dock.setMin(false);
+    else if (e.data.type === "expand") { if (!panel || panel.host.hidden) dock.setMin(false); } // never over the open form
     else if (e.data.type === "close") closeDock(true);
   });
 

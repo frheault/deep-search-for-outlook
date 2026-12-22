@@ -39,7 +39,8 @@ async function launch(ext, profilePrefix) {
   const args = ["--disable-dev-shm-usage", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`];
   if (process.env.CI) args.unshift("--no-sandbox");
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const ctx = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(os.tmpdir(), profilePrefix)), {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), profilePrefix));
+    const ctx = await chromium.launchPersistentContext(profile, {
       channel: chromeBin ? undefined : "chromium",
       headless: !process.env.HEADED,
       viewport: { width: 1280, height: 800 },
@@ -47,6 +48,7 @@ async function launch(ext, profilePrefix) {
       ignoreDefaultArgs: ["--disable-extensions"],
       args
     });
+    ctx.on("close", () => { try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { /* still in use */ } });
     const sw = await findWorker(ctx, ext);
     if (sw) return { ctx, sw };
     console.log("  (the extension did not start, attempt " + attempt + " of 3, browser: " + (chromeBin || "Playwright's Chromium") + ")");

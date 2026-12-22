@@ -91,7 +91,7 @@ build_firefox() {
     const fs = require("fs");
     const p = process.argv[1];
     const m = JSON.parse(fs.readFileSync(p, "utf8"));
-    m.background = { scripts: ["dict.js", "shared.js", "linguistics.js", "outlook-parse.js", "query.js", "cache.js"].concat(fs.existsSync(p.replace("manifest.json", "debug.js")) ? ["debug.js"] : [], ["background.js"]) };
+    m.background = { scripts: ["dict.js", "shared.js", "linguistics.js", "outlook-parse.js", "query.js", "score.js", "cache.js"].concat(fs.existsSync(p.replace("manifest.json", "debug.js")) ? ["debug.js"] : [], ["background.js"]) };
     m.browser_specific_settings = {
       gecko: {
         id: "deep-search-for-ms365@local.extension",

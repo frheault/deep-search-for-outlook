@@ -25,8 +25,8 @@
     historyYears: 3,          // "Split by date": how far back to go
     sliceBy: "year",          // "Split by date": one search per year | quarter | month
     cache: true,              // remember searches (hashes on disk, text in memory only)
-    checkAttachments: false,  // after the search, ask Outlook which hidden words are in attachments (extra searches; off by default)
-    checkWords: true,         // after the search, one search per word family: which emails contain a word that does not show
+    checkWords: true,         // after the search, ask Outlook where the words that don't show are: body or attachment
+    readUnclear: true,        // open emails with attachments to see if a word is in their text or in the file (exact, slower)
     cacheDays: 30,            // days to retain hashed cache and encrypted search history
     theme: "system",          // system | light | dark
     outlookHost: "outlook.office.com",
@@ -171,10 +171,13 @@
 
   // "from: marie" means from:marie. Outside quotes, a field name followed by spaces takes the word (or
   // group) after them; with nothing usable after it (end, another field, an operator) it is dropped.
-  const LOOSE_FIELD_RE = new RegExp("(^|[\\s(+-])(" + FIELDS + "):\\s+(?:([-+])(?=\\S))?(?!\\s)", "gi");
+  const LOOSE_FIELD_RE = new RegExp("(^|[\\s(+-])(" + FIELDS + "):\\s+(?:([-+])(?=\\S|$))?(?!\\s)", "gi");
+  const SIGNED_VALUE_RE = new RegExp('("[^"]*")|(^|[\\s(])(' + FIELDS + '):\\s*([-+])(?=["\\p{L}])', "giu");
   const NO_VALUE_RE = /^(?:$|\)|(?:AND|OR|NOT)(?=\s|$))/;
   const NEXT_FIELD_RE = new RegExp("^[+-]?(?:(?:" + FIELDS + "):|(?:received|sent)\\s*[<>])", "i");
   function joinFieldSpaces(s) {
+    // from:-"Marie Tremblay" means -from:"Marie Tremblay" (the sign and the quote would be read apart).
+    s = s.replace(SIGNED_VALUE_RE, (m, q, pre, f, sign) => q || pre + sign + f + ":");
     return s.split(/("[^"]*")/).map((part, i, all) => {
       if (i % 2) return part;
       const quoteNext = !!all[i + 1];
@@ -706,35 +709,65 @@
     return { kql, since: Math.min(...passes.map((p) => p.since)) };
   }
 
-  // One search per word family to learn which emails contain a word that doesn't show in their row:
-  // the word with its forms, synonyms and typos in one OR group, so typos don't cost a search each.
-  // Only plain words (not "quoted" ones, fields, exclusions or *text*), at most 5.
-  function wordFamilies(raw, settings, opts) {
+  // How a search word is named in row.places: quoted text and the plain word are looked for differently.
+  const placeId = (text, phrase) => (phrase ? '"' + SH.norm(text) + '"' : SH.norm(text));
+  const shortHash = (t) => { // 53 bits, enough to tell a few hundred searches apart
+    let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (const ch of t) { const c = ch.codePointAt(0); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  };
+  // The words to place after the search (body or attachment) when they don't show in an email's row.
+  // Plain words with their forms and typos, as the steps search them; quoted text exactly. Not words
+  // already tied to a field, nor exclusions.
+  // [{ id, sig (this exact question, to reuse its answers), term, must, inOr, any (the word as searched) }]
+  function placeChecks(raw, settings, opts) {
     const s = Object.assign({}, DEFAULTS, settings || {});
     if (opts && opts.fuzzy === false) { s.wordForms = false; s.stemming = false; s.includeSynonyms = false; s.typos = 0; }
-    const plain = buildQuery(raw, Object.assign({}, s, { quoteWords: false, wordForms: false, stemming: false, includeSynonyms: false, typosOn: false, relaxOn: false }));
-    const terms = [], musts = new Set();
-    plain.explain.forEach((e) => {
-      if (!/^(word|must|optional)$/.test(e.kind)) return;
-      const t = String(e.text || "");
-      if (!/^[\p{L}\p{N}]{2,}$/u.test(t) || STOPWORDS.has(t.toLowerCase())) return;
-      if (!terms.some((x) => x.toLowerCase() === t.toLowerCase())) terms.push(t);
-      if (e.kind === "must") musts.add(t.toLowerCase());
+    const out = [];
+    (function walk(n, or, must) {
+      if (!n || n.type === "not") return;
+      must = must || !!n.must || !!n.required;
+      if (n.child) return walk(n.child, or, must);
+      if (n.items) return n.items.forEach((x) => walk(x, or || n.type === "or", must && n.type !== "or"));
+      // body:word too: Outlook answers it with words inside attached files as well.
+      const inBody = n.type === "field" && n.field === "body" && !n.op;
+      const phrase = n.type === "phrase" || (inBody && !!n.quoted);
+      if (!phrase && n.type !== "word" && !inBody) return;
+      const term = String(n.value).replace(/\*+$/, "").replace(/"/g, "").trim(), prefix = !phrase && /\*$/.test(n.value);
+      if (SH.norm(term).length < 2 || (!phrase && STOPWORDS.has(term.toLowerCase()))) return;
+      const id = placeId(term, phrase), same = out.find((x) => x.id === id);
+      if (same) { same.must = same.must || (must && !or); same.inOr = same.inOr && or; same.inBody = same.inBody && inBody; return; }
+      const any = phrase ? '"' + term + '"' : prefix ? term + "*" : buildQuery(term, Object.assign({}, s, { quoteWords: false, typosOn: s.typos > 0, relaxOn: false })).kql;
+      if (!any || / NOT /.test(any)) return;
+      out.push({ id, term, must: must && !or, inOr: or, inBody, any });
+    })(parse(raw).tree, false, false);
+    // A word that is also searched for itself never stands for another one: with "budget forecast",
+    // finding "forecast" (a synonym of budget) in the body doesn't put budget there.
+    out.forEach((x) => {
+      if (/^"/.test(x.id) || / AND /.test(x.any)) return;
+      const others = new Set(out.filter((y) => y !== x).flatMap((y) => [y.id.replace(/"/g, ""), ...wordForms(y.id.replace(/"/g, ""))]));
+      const alts = x.any.replace(/^\(|\)$/g, "").split(" OR ");
+      const keep = alts.filter((a, i) => i === 0 || !others.has(SH.norm(a.replace(/["*]/g, ""))));
+      if (keep.length < alts.length) x.any = keep.length > 1 ? "(" + keep.join(" OR ") + ")" : keep[0];
     });
-    // Words inside an OR: an email found by any step has one of the alternatives, not saying which.
-    const inOr = new Set();
-    (function walk(n, or) {
-      if (!n) return;
-      if (n.type === "not") return;
-      if (n.type === "word" && or) inOr.add(String(n.value).toLowerCase());
-      if (n.child) walk(n.child, or);
-      if (n.items) n.items.forEach((x) => walk(x, or || n.type === "or"));
-    })(parse(raw).tree, false);
-    return terms.slice(0, 5).map((term) => {
-      const q = buildQuery(term, Object.assign({}, s, { quoteWords: false, wordForms: s.wordForms, stemming: s.stemming,
-        includeSynonyms: s.includeSynonyms, typosOn: s.typos > 0, relaxOn: false }));
-      return { term, kql: q.kql, inOr: inOr.has(term.toLowerCase()), must: musts.has(term.toLowerCase()) };
-    }).filter((x) => x.kql);
+    out.forEach((x) => { x.sig = shortHash(x.any); });
+    return out.sort((a, b) => b.must - a.must).slice(0, 8);
+  }
+
+  // Is the word (one of placeChecks) in this text? Whole words, or starts of words for budget*. The sign of c#
+  // and c++ is part of the word. (INV AND 2024 AND 0457): every part, anywhere.
+  // longer: the word as typed, without quotes, also counts at the start of a longer word (seg in "segmentation"), as
+  // in Outlook's own searches: that is where Outlook found it, so it can't be said to be only in the file.
+  function textHas(text, any, longer) {
+    const t = SH.norm(text), W = "[\\p{L}\\p{N}]", esc = (x) => x.replace(/\+/g, "\\+");
+    const one = (a, open) => {
+      const words = (SH.norm(a.replace(/["*]/g, "")).match(/(?<![\p{L}\p{N}])\p{L}{1,3}(?:#|\+\+?)(?![\p{L}\p{N}])|[\p{L}\p{N}]+/gu) || []).map(esc);
+      return words.length > 0 && new RegExp("(?<!" + W + ")" + words.join("[^\\p{L}\\p{N}]+") + (open === true || /\*"?$/.test(a) ? "" : "(?!" + W + ")"), "u").test(t);
+    };
+    if (/^"[^"]*"$/.test(any)) return one(any);
+    return any.replace(/^\((.*)\)$/, "$1").split(" OR ").some((a, i) => a.replace(/[()]/g, "").split(" AND ").every((x) => one(x, !!longer && i === 0 && !/"/.test(x))));
   }
 
   // opts.history: years of older mail to search period by period (settings.sliceBy), to get past
@@ -904,7 +937,7 @@
   }
 
   // ---------- advanced form -> query text ----------
-  // f: { must, any, exclude, phrase, from, to, where: "all"|"subject"|"body",
+  // f: { must, any, exclude, phrase, from, to, where: "all"|"subject"|"body"|"attachment",
   //      date: ""|"today"|"yesterday"|"this week"|"last week"|"this month"|"last month"|"this year"|"custom",
   //      after, before, attachments: bool, unread: bool, flagged: bool }
   // Quote-aware word splitter: keeps "quoted phrases" together as one token.
@@ -958,7 +991,7 @@
   // page applies them instead (the default), so they can be removed again without searching twice.
   function formToQuery(f, o) {
     f = f || {};
-    const pre = f.where === "subject" ? "subject:" : f.where === "body" ? "body:" : "";
+    const pre = f.where === "subject" ? "subject:" : f.where === "body" ? "body:" : f.where === "attachment" ? "attachment:" : "";
     const parts = [];
     const pushGroup = (grp) => {
       if (parts.length && !/\bAND$/.test(parts[parts.length - 1])) parts.push("AND");
@@ -1102,7 +1135,9 @@
     // "a AND b" = both, "-c" = not c. Everything else is part of the name: quotes are dropped and a name
     // with spaces, ":" or brackets is quoted, so a name can never change the search around it.
     const nameTerm = (field, v) => {
-      const c = String(v || "").replace(/"/g, "").trim();
+      let c = String(v || "").replace(/"/g, "").trim();
+      // An extension (.pdf, *.pdf) is exact: as a word it would also try "typos" such as .odf.
+      if (field === "attachment" && /^\*?\.[\p{L}\p{N}]{1,8}$/u.test(c)) return field + ':"' + c.replace("*", "") + '"';
       return c ? field + ":" + (/[\s:()]/.test(c) ? '"' + c + '"' : c) : "";
     };
     const names = (field, v) => {
@@ -1153,7 +1188,7 @@
     const s = Object.assign({}, DEFAULTS, settings || {});
     return JSON.stringify([s.wordForms !== false, s.stemming !== false, s.includeSynonyms !== false,
       s.includeSynonyms !== false ? String(s.synonyms || "") : "", Number(s.typos) || 0, s.relax !== false,
-      Number(s.maxResults) || 0, !!s.checkAttachments, s.checkWords !== false]);
+      Number(s.maxResults) || 0, s.checkWords !== false, s.readUnclear !== false]);
   }
   // "today", "last week"...: what it means changes with the day, so the day is part of what identifies
   // such a search (its results, and what is remembered of its steps). "" for any other search.
@@ -1176,7 +1211,7 @@
 
   const api = Object.assign({}, L, P, {
     SLICE_UNITS, DEFAULTS, parse, buildQuery, badDates, parseSynonyms, explainText,
-    formToQuery, buildPasses, cleanInput, makeVisibilityTest, wordFamilies,
+    formToQuery, buildPasses, cleanInput, makeVisibilityTest, placeChecks, placeId, textHas,
     stripWordQuotes, dropExclusions, quickCheckFor, stepGroups, stepOf,
     plainQuery, personFilters, relativeDay, searchId, searchConfig, clipKey, sanitizeOutlookHost
   });

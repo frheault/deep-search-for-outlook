@@ -22,8 +22,8 @@
         <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
       </div>
     </div>
-    <label class="check"><input type="checkbox" id="checkAttachments"><span>Check which words are likely in attachments
-      <small>Off by default. One extra search per word (up to four), over the first step's emails: a word Outlook finds but not in the email's text is most likely in its attachment.</small></span></label>
+    <label class="check"><input type="checkbox" id="readUnclear"><span>Open unclear emails to validate (exact, slower)
+      <small>Outlook finds words inside attached files without saying so. When that leaves a doubt, the email is opened in your Outlook tab to see if the word is in its text. Unread emails are not opened, and their text is not kept. Off: faster, and those words are marked "body or attachment".</small></span></label>
   </section>
 
   <section class="card" aria-labelledby="h-cache">
@@ -71,7 +71,7 @@
   <section class="card" aria-labelledby="h-results">
     <h2 id="h-results">Results &amp; Outlook</h2>
     <div class="field">
-      <span>Collect up to</span>
+      <span>Collect up to<small>Counts emails that show one of your words or have an attachment. The others Outlook returns come on top, up to twice this number in all.</small></span>
       <select id="maxResults">
         <option value="50">50 emails (fastest)</option>
         <option value="150">150 emails</option>
@@ -112,8 +112,10 @@
     <span id="status" role="status"></span>
   </div>
 
-  <p class="fine">Deep Search runs entirely in your browser. It reads only the Outlook results shown in
-    your own tab, keeps them in memory for the report, and sends nothing anywhere.
+  <p class="fine">Developed by a Canadian, for Outlook and emails in English and French only. With other languages, regions or date formats, results may differ.</p>
+  <p class="fine">Deep Search runs entirely in your browser. It reads the Outlook results shown in
+    your own tab (and, with "Open unclear emails to validate", the text of those emails, which isn't kept), keeps
+    the results in memory, and sends nothing anywhere.
     Not affiliated with or endorsed by Microsoft. Outlook and Microsoft 365 are trademarks of Microsoft.</p>
   <p class="fine">Deep Search is free. If it saves you time, you can
     <a href="https://buymeacoffee.com/frheault" target="_blank" rel="noopener noreferrer">buy me a coffee ☕</a>.</p>

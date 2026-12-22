@@ -21,12 +21,12 @@
   chrome.storage.sync.get(null, (stored) => {
     const s = Object.assign({}, D, stored);
     radio("theme", s.theme || "system");
-    $("checkAttachments").checked = s.checkAttachments === true; // off unless turned on
     $("maxResults").value = String(s.maxResults);
     $("historyYears").value = String(s.historyYears || 3);
     $("sliceBy").value = DeepSearch.SLICE_UNITS[s.sliceBy] ? s.sliceBy : "year";
     showSliceCount();
     $("outlookHost").value = s.outlookHost;
+    $("readUnclear").checked = s.readUnclear !== false;
     $("wordForms").checked = !!s.wordForms;
     $("stemming").checked = !!s.stemming;
     $("includeSynonyms").checked = !!s.includeSynonyms;
@@ -67,11 +67,11 @@
   $("save").addEventListener("click", () => {
     chrome.storage.sync.set({
       theme: radioValue("theme") || "system",
-      checkAttachments: $("checkAttachments").checked,
       maxResults: Number($("maxResults").value),
       historyYears: Number($("historyYears").value),
       sliceBy: DeepSearch.SLICE_UNITS[$("sliceBy").value] ? $("sliceBy").value : "year",
       outlookHost: DeepSearch.sanitizeOutlookHost($("outlookHost").value),
+      readUnclear: $("readUnclear").checked,
       wordForms: $("wordForms").checked,
       stemming: $("stemming").checked,
       includeSynonyms: $("includeSynonyms").checked,

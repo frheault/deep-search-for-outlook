@@ -244,10 +244,13 @@ async function test(name, fn) {
       await curFrame.waitForTimeout(500);
       assert.ok(!(await curFrame.$eval("#fill", (e) => e.classList.contains("working"))), "no sweep when done");
     });
-    await test("the suggestion runs 'any of your words' and checks which emails contain each word", () => {
+    await test("the suggestion runs 'any of your words' and checks where each word is", () => {
       assert.ok(job2 && job2.status === "done" && job2.anyWords, job2 && job2.status);
       assert.ok(!job2.passInfo[anyI].suggested && job2.passInfo[anyI].scanned > 0, JSON.stringify(job2.passInfo[anyI]));
-      assert.ok(job2.words && Object.keys(job2.words).length >= 1, JSON.stringify(job2.words));
+      // Placed now, or by the search before (nothing is asked twice): no word is left unplaced.
+      assert.ok(job2.rows.some((x) => x.places && Object.keys(x.places).length), "some words placed");
+      const left = job2.rows.filter((x) => job2.placeChecks.every((c) => !(x.places || {})[c.id]) && !/budget|attach/i.test(x.subject + x.preview));
+      assert.deepStrictEqual(left.map((x) => x.subject), []);
     });
     await r.close();
   }
@@ -360,8 +363,18 @@ async function test(name, fn) {
   await test("clicking a term chip keeps Filters popover open", async () => {
     assert.strictEqual(await r.rp.$eval("#filtersPanel", (el) => el.hidden), false);
   });
+  await test("switching words off greys the emails that have no other", async () => {
+    // An email has another word when one of its chips is neither off, missing nor unknown.
+    const wrong = () => r.rp.$$eval("#cardsView .gn-card", (cs) => cs.filter((c) => c.classList.contains("grey") === !!c.querySelector(".hit:not(.off):not(.miss):not(.notin)")).length);
+    assert.strictEqual(await wrong(), 0);
+    const chips = await r.rp.$$eval("#termChips .term-chip", (t) => t.length);
+    const flip = async () => { for (let i = 2; i <= chips; i++) await r.rp.click(`#termChips .term-chip:nth-child(${i})`); };
+    await flip();
+    assert.strictEqual(await wrong(), 0);
+    assert.ok((await r.rp.$$eval("#cardsView .gn-card.grey", (t) => t.length)) > 0);
+    await flip();
+  });
   await r.rp.click("#filtersToggle");
-  await test("switching a term off greys emails that only matched it", async () => assert.ok((await r.rp.$$eval("#cardsView .gn-card.grey", (t) => t.length)) > 0));
   await r.rp.selectOption("#groupBy", "none");
   await r.rp.selectOption("#sortBy", "occ:-1");
   const occ = await r.rp.$$eval("#cardsView .gn-card .gn-sc", (t) => t.map((x) => Number(((x.title || "").match(/·\s*(\d+)\s*total hit/) || [])[1] || 0)));

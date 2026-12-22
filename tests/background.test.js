@@ -37,10 +37,12 @@ function world() {
   };
   const c = vm.createContext({ chrome, console, setTimeout, clearTimeout, setInterval, clearInterval, crypto, TextEncoder, TextDecoder, btoa, atob, URL, Date: FakeDate });
   c.self = c;
-  for (const f of ["dict", "shared", "linguistics", "outlook-parse", "query", "cache", "background"]) {
+  for (const f of ["dict", "shared", "linguistics", "outlook-parse", "query", "score", "cache", "background"]) {
     vm.runInContext(fs.readFileSync(path.join(EXT, f + ".js"), "utf8"), c, { filename: f + ".js" });
   }
   const send = (m, s) => new Promise((r) => onMessage(m, s || { id: "x", tab: w.tab, frameId: 0, url: w.tab.url }, r));
+  w.send = send;
+  w.drop = (id) => chrome.storage.session.remove(["job:" + id, "rows:" + id]); // as after five newer searches
   w.progress = (jobId, patch) => send({ type: "jobProgress", jobId, patch });
   w.job = async (jobId) => (await send({ type: "getJob", jobId }, { id: "x", url: "chrome-extension://x/report.html" })).job;
   // Starts a search; if Outlook is asked, answers every step with `mail` (subjects). Returns what is shown.
@@ -50,9 +52,10 @@ function world() {
     for (let i = 0; i < 100 && w.collects.length === before && (await w.job(jobId)).status === "running"; i++) await new Promise((r) => setTimeout(r, 10));
     const asked = w.collects.length > before;
     if (asked) {
-      const rows = mail.map((s) => ({ key: s, from: "Bob", subject: s, preview: "", ts: w.now, pass: 0 }));
+      const rows = mail.map((s) => Object.assign({ key: s, from: "Bob", subject: s, preview: "", ts: w.now, pass: 0 }, typeof s === "object" ? s : null));
       const passes = w.collects[w.collects.length - 1].passes;
-      for (let i = 0; i < passes.length; i++) await w.progress(jobId, { newRows: i ? [] : rows, passDone: { i, keys: mail, scanned: mail.length, complete: true, newest: w.now } });
+      for (let i = 0; i < passes.length; i++) await w.progress(jobId, { newRows: i ? [] : rows, passDone: { i, keys: rows.map((r) => r.key), scanned: mail.length, complete: true, newest: w.now } });
+      if (w.beforeDone) await w.beforeDone(jobId);
       await w.progress(jobId, { status: "done", phase: "done", finished: w.now });
     }
     const job = await w.job(jobId);
@@ -152,6 +155,53 @@ const DAY = 864e5;
     assert.ok(!w.reads.some((x) => x.includes("rows:")), w.reads.join(" "));
     assert.deepStrictEqual((await w.job(live)).rows.map((x) => x.subject), ["x"]);
     assert.strictEqual((await w.job(live)).count, 1);
+  });
+  await test("a word is only asked for where it doesn't show, and never twice for the same email", async () => {
+    const w = world(), asked = [];
+    w.beforeDone = async (jobId) => {
+      const needs = await w.send({ type: "placeNeeds", jobId });
+      asked.push(needs.words.map((x) => x.id + ": " + x.need.map((n) => n.key + (n.strict ? "!" : "")).join()));
+      await w.progress(jobId, { placeDone: { id: "git", body: ["minutes"], attachment: ["agenda"], none: [], unknown: 0, searches: 2 } });
+      if (asked.length === 1) assert.strictEqual((await w.send({ type: "placeNeeds", jobId })).words.length, 0);
+    };
+    const mail = ["git notes", "minutes", "agenda"], at = (job) => job.rows.map((r) => (r.places || {}).git || "").join();
+    const a = await w.job((await w.search("+git", mail)).jobId);
+    assert.deepStrictEqual([asked[0], at(a), a.places.git.body, a.places.git.attachment], [["git: minutes!,agenda!"], ",body,attachment", 1, 1]);
+    w.beforeDone = async (jobId) => asked.push((await w.send({ type: "placeNeeds", jobId })).words.map((x) => x.id));
+    const b = await w.job((await w.search("+git zephyr", mail)).jobId);
+    assert.deepStrictEqual([asked[1], at(b)], [["zephyr"], ",body,attachment"], "the earlier answers are kept with the emails");
+    await w.search("+git quokka", mail, { force: true });
+    assert.ok(asked[2].includes("git"), "Refresh asks again");
+  });
+  await test("the step without quotes: its emails stay in the question about where the words are", async () => {
+    const w = world();
+    let needs;
+    w.beforeDone = async (jobId) => { needs = await w.send({ type: "placeNeeds", jobId }); };
+    await w.search('+report +"bradipho"', [{ key: "u", subject: "report", pass: 1 }, { key: "f", subject: "summaries", preview: "bradipho", pass: 2 }], { force: true });
+    assert.ok(/bradipho/.test(needs.scope) && !/"bradipho"/.test(needs.scope), needs.scope);
+  });
+  await test("a new reply: where the words were is asked again", async () => {
+    const w = world(), asked = [];
+    w.beforeDone = async (jobId) => {
+      asked.push((await w.send({ type: "placeNeeds", jobId })).words.map((x) => x.id).join());
+      await w.progress(jobId, { placeDone: { id: "zephyr", body: ["c"], unknown: 0, searches: 1 } });
+    };
+    for (const m of [{ preview: "old" }, { preview: "old" }, { preview: "new", ts: 1e12 + 1000 }]) { await w.drop((await w.search("+git zephyr", [Object.assign({ key: "c", subject: "git", ts: 1e12 }, m)])).jobId); w.now += DAY; }
+    assert.deepStrictEqual(asked, ["zephyr", "", "zephyr"]);
+  });
+  await test("one email known by its conversation, then by conversation and date, stays one", async () => {
+    const w = world(), ts = w.now - DAY;
+    await w.drop((await w.search("budget report", [{ key: "A", subject: "one", ts }])).jobId);
+    w.now += DAY;
+    const job = await w.job((await w.search("budget report", [{ key: "A|" + ts, subject: "one", ts }, { key: "A|5", subject: "two", ts: ts - 5 }])).jobId);
+    assert.deepStrictEqual(job.rows.map((r) => [r.subject, !!r.isNew]), [["one", false], ["two", false]]);
+  });
+  await test("where the words are is asked without the exclusions, which differ from step to step", async () => {
+    const w = world();
+    let needs;
+    w.beforeDone = async (jobId) => { needs = await w.send({ type: "placeNeeds", jobId }); };
+    await w.search("+zephyr from:marie -cv", ["one", "two"], { force: true });
+    assert.ok(/zephyr/.test(needs.scope) && /from:marie/.test(needs.scope) && !/NOT|cv/.test(needs.scope), needs.scope);
   });
   console.log("\n" + passed + " passed, " + failed + " failed");
   process.exit(failed ? 1 : 0);
