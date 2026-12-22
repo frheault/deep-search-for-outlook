@@ -49,10 +49,11 @@ async function launch(ext, profilePrefix) {
     });
     const sw = await findWorker(ctx, ext);
     if (sw) return { ctx, sw };
-    console.log("  (the extension did not start, attempt " + attempt + " of 3)");
+    console.log("  (the extension did not start, attempt " + attempt + " of 3, browser: " + (chromeBin || "Playwright's Chromium") + ")");
     await ctx.close();
   }
-  throw new Error("The extension's background worker never started.");
+  throw new Error("The extension's background worker never started." +
+    (chromeBin ? " CHROME_BIN must be Chromium: Google Chrome ignores --load-extension." : ""));
 }
 
 module.exports = { launch, extensionId };

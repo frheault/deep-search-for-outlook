@@ -13,7 +13,7 @@
 - With Outlook's "Do not group messages" layout, emails of one conversation are no longer merged into one result.
 - Smaller windows: the results panel's title bar no longer slides off the top when the window shrinks, and the search form ends above the collapsed panel, so its Deep search button stays in reach.
 - Progress updates no longer read every result found so far.
-- Code and tests: one scrolling routine for all steps, ESLint, tests of the background worker, and browser tests that recover when the extension starts slowly; they now also run on pushes to main and version tags.
+- Code and tests: one scrolling routine for all steps, ESLint, tests of the background worker, and browser tests that work on GitHub again (they were started in Google Chrome, which no longer loads test extensions) and now also run on pushes to main and version tags.
 
 ## 4.1.0
 - Typo matching: a stray trailing letter (`recobundlesX`, `recobundlex`) is now dropped among the first typo guesses (`kinds.missing`), matching the existing prioritization for end-of-word swaps and doubled letters. In live Outlook testing, `recobundlex` went from 15 to 239 emails (matching `recobundle`) and `recobundlesX` from 98 to 204 emails (matching `recobundles`).

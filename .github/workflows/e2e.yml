@@ -28,6 +28,9 @@ jobs:
         with: { node-version: 20 }
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      - run: echo "CHROME_BIN on this machine is ${CHROME_BIN:-not set}"
       - name: Browser tests (${{ matrix.suite }})
         run: npm run test:${{ matrix.suite }}
-        env: { CI: "1" }
+        # GitHub's machines set CHROME_BIN to Google Chrome, which no longer loads unpacked extensions from
+        # the command line: use Playwright's Chromium.
+        env: { CI: "1", CHROME_BIN: "" }
